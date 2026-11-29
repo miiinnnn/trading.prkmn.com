@@ -1,9 +1,0 @@
-/node_modules
-/.next
-/out
-/GLBX-20261113-6XU8ERGXUY
-/data
-.DS_Store
-*.log
-.env*.local
-.vercel
