@@ -10,16 +10,16 @@
     text: "#9aa0a6",
     crosshair: "#4a4e57",
     dayBreak: "rgba(200, 204, 212, 0.24)",
-    svpPoc: "#e91e63",
-    svpVaLine: "#767779",
-    svpVaUp: "#195a65",
-    svpVaDown: "#68253f",
-    svpUp: "#16363e",
-    svpDown: "#3d1b2a",
-    sessAsia: "#131c33",
-    sessLondon: "#311517",
-    sessNyAm: "#0e2420",
-    sessNyPm: "#2e1732",
+    svpPoc: "#da1c5d",
+    svpVaLine: "rgba(255, 255, 255, 0.50)",
+    svpVaUp: "rgba(38, 198, 218, 0.40)",
+    svpVaDown: "rgba(206, 56, 107, 0.40)",
+    svpUp: "rgba(38, 198, 218, 0.20)",
+    svpDown: "rgba(206, 56, 107, 0.20)",
+    sessAsia: "rgba(41, 98, 255, 0.15)",
+    sessLondon: "rgba(242, 54, 69, 0.15)",
+    sessNyAm: "rgba(8, 153, 129, 0.15)",
+    sessNyPm: "rgba(156, 39, 176, 0.15)",
   };
 
   // Killzone / Session Boxes in America/New_York (ET) minutes from midnight
@@ -35,10 +35,10 @@
   const SVP_WIDTH_RATIO = 0.30;
 
   const LOAD_THRESHOLD = 1500;
-  const TIMEZONE = "Asia/Seoul";
   const FIELDS_PER_BAR = 7; // 7 x 4 bytes = 28 bytes/bar
 
   const state = {
+    tz: "Asia/Seoul",
     manifest: null,
     nextChunkIdx: -1, // index of next older chunk to load
     adjCandles: [],
@@ -58,7 +58,7 @@
   function formatDateParts(unixSec) {
     const d = new Date(unixSec * 1000);
     const fmt = new Intl.DateTimeFormat("en-CA", {
-      timeZone: TIMEZONE,
+      timeZone: state.tz,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -999,8 +999,161 @@
     setInterval(updateClocks, 1000);
   }
 
-  // Left sidebar actions
+  // Login modal shell
+  const btnLogin = document.getElementById("btn-login");
+  const loginModal = document.getElementById("login-modal");
+  const loginClose = document.getElementById("login-close");
+  const loginForm = document.getElementById("login-form");
+  const loginEmail = document.getElementById("login-email");
+  const loginStatus = document.getElementById("login-status");
+
+  function openLoginModal() {
+    if (!loginModal) return;
+    if (loginStatus) loginStatus.textContent = "";
+    loginModal.classList.remove("hidden");
+    if (loginEmail) loginEmail.focus();
+  }
+
+  function closeLoginModal() {
+    if (!loginModal) return;
+    loginModal.classList.add("hidden");
+  }
+
+  if (btnLogin) btnLogin.addEventListener("click", openLoginModal);
+  if (loginClose) loginClose.addEventListener("click", closeLoginModal);
+  if (loginModal) {
+    loginModal.addEventListener("click", (e) => {
+      if (e.target === loginModal) closeLoginModal();
+    });
+  }
+  if (loginForm) {
+    loginForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      if (loginStatus) loginStatus.textContent = "인증 연동 준비 중입니다.";
+    });
+  }
+
+  // Left sidebar & slide-over drawer (Chart / Dashboard / Search / Trades / 인간지표 / Option)
+  const navChart = document.getElementById("nav-chart");
+  const navButtons = {
+    dashboard: document.getElementById("nav-dashboard"),
+    search: document.getElementById("nav-search"),
+    trades: document.getElementById("nav-trades"),
+    human: document.getElementById("nav-human"),
+    option: document.getElementById("nav-option"),
+  };
+  const panelViews = {
+    dashboard: document.getElementById("panel-dashboard"),
+    search: document.getElementById("panel-search"),
+    trades: document.getElementById("panel-trades"),
+    human: document.getElementById("panel-human"),
+    option: document.getElementById("panel-option"),
+  };
+  const WIDE_PANELS = new Set(["dashboard", "trades"]);
   const navReset = document.getElementById("nav-reset");
+  const sideDrawer = document.getElementById("side-drawer");
+
+  let activePanel = null; // null | "dashboard" | "search" | "trades" | "human" | "option"
+
+  function setDrawerState(panelId) {
+    activePanel = panelId;
+    const isOpen = panelId !== null;
+    if (sideDrawer) {
+      if (isOpen) {
+        sideDrawer.classList.toggle("wide", WIDE_PANELS.has(panelId));
+      }
+      sideDrawer.classList.toggle("open", isOpen);
+      sideDrawer.setAttribute("aria-hidden", isOpen ? "false" : "true");
+    }
+    for (const [id, el] of Object.entries(panelViews)) {
+      if (el) el.classList.toggle("hidden", panelId !== id);
+    }
+    if (navChart) navChart.classList.toggle("active", panelId === null);
+    for (const [id, btn] of Object.entries(navButtons)) {
+      if (btn) btn.classList.toggle("active", panelId === id);
+    }
+  }
+
+  function togglePanel(panelId) {
+    setDrawerState(activePanel === panelId ? null : panelId);
+  }
+
+  if (navChart) navChart.addEventListener("click", () => setDrawerState(null));
+  for (const [id, btn] of Object.entries(navButtons)) {
+    if (btn) btn.addEventListener("click", () => togglePanel(id));
+  }
+
+  // Option panel: timezone & reset view bindings
+  const optTimezone = document.getElementById("opt-timezone");
+  if (optTimezone) {
+    optTimezone.addEventListener("change", () => {
+      state.tz = optTimezone.value;
+      chart.applyOptions({
+        localization: { timeFormatter: (t) => formatCrosshairTime(t) },
+        timeScale: { tickMarkFormatter: (t, type) => formatTickMark(t, type) },
+      });
+    });
+  }
+  const optResetView = document.getElementById("opt-reset-view");
+  if (optResetView) {
+    optResetView.addEventListener("click", () => focusLastCompletedSession());
+  }
+
+  // Bottom-right floating chat widget
+  const chatFab = document.getElementById("chat-fab");
+  const chatPopup = document.getElementById("chat-popup");
+  const chatForm = document.getElementById("chat-form");
+  const chatInput = document.getElementById("chat-input");
+  let chatOpen = false;
+
+  function setChatOpen(open) {
+    chatOpen = open;
+    if (chatPopup) {
+      chatPopup.classList.toggle("open", open);
+      chatPopup.setAttribute("aria-hidden", open ? "false" : "true");
+    }
+    if (chatFab) chatFab.classList.toggle("active", open);
+    if (open && chatInput) chatInput.focus();
+  }
+
+  if (chatFab) chatFab.addEventListener("click", () => setChatOpen(!chatOpen));
+  if (chatForm && chatInput) {
+    chatForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      chatInput.value = "";
+    });
+  }
+
+  // Shell interactions inside Search & Trades panels
+  document.querySelectorAll(".seg-group").forEach((group) => {
+    group.addEventListener("click", (e) => {
+      const btn = e.target.closest(".seg-btn");
+      if (!btn) return;
+      group.querySelectorAll(".seg-btn").forEach((b) => b.classList.toggle("active", b === btn));
+    });
+  });
+
+  document.querySelectorAll(".chip-toggle").forEach((chip) => {
+    chip.addEventListener("click", () => chip.classList.toggle("active"));
+  });
+
+  const btnNewTrade = document.getElementById("btn-new-trade");
+  const btnCancelTrade = document.getElementById("btn-cancel-trade");
+  const tradeForm = document.getElementById("trade-form");
+
+  if (btnNewTrade && tradeForm) {
+    btnNewTrade.addEventListener("click", () => tradeForm.classList.toggle("hidden"));
+  }
+  if (btnCancelTrade && tradeForm) {
+    btnCancelTrade.addEventListener("click", () => tradeForm.classList.add("hidden"));
+  }
+  if (tradeForm) {
+    tradeForm.addEventListener("submit", (e) => {
+      e.preventDefault();
+      tradeForm.classList.add("hidden");
+    });
+  }
+
   if (navReset) {
     navReset.addEventListener("click", () => {
       focusLastCompletedSession();
@@ -1008,6 +1161,20 @@
   }
 
   window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (loginModal && !loginModal.classList.contains("hidden")) {
+        closeLoginModal();
+        return;
+      }
+      if (chatOpen) {
+        setChatOpen(false);
+        return;
+      }
+      if (activePanel !== null) {
+        setDrawerState(null);
+        return;
+      }
+    }
     if (e.altKey && (e.key === "r" || e.key === "R")) {
       e.preventDefault();
       focusLastCompletedSession();
