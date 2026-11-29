@@ -1,0 +1,849 @@
+(() => {
+  "use strict";
+
+  const COLORS = {
+    bg: "#0f0f0f",
+    bull: "#f7f7f7",
+    bear: "#8396b1",
+    ema: "#089981",
+    border: "#1e1e1e",
+    text: "#9aa0a6",
+    crosshair: "#4a4e57",
+    dayBreak: "rgba(200, 204, 212, 0.24)",
+    svpPoc: "#e91e63",
+    svpVaLine: "#767779",
+    svpVaUp: "#195a65",
+    svpVaDown: "#68253f",
+    svpUp: "#16363e",
+    svpDown: "#3d1b2a",
+    sessAsia: "#131c33",
+    sessLondon: "#311517",
+    sessNyAm: "#0e2420",
+    sessNyPm: "#2e1732",
+  };
+
+  // Killzone / Session Boxes in America/New_York (ET) minutes from midnight
+  const SESSION_DEFS = [
+    { id: "asia", startMin: 20 * 60, endMin: 24 * 60, color: COLORS.sessAsia },        // 20:00 - 00:00 ET
+    { id: "london", startMin: 2 * 60, endMin: 5 * 60, color: COLORS.sessLondon },     // 02:00 - 05:00 ET
+    { id: "ny_am", startMin: 9 * 60 + 30, endMin: 11 * 60, color: COLORS.sessNyAm },  // 09:30 - 11:00 ET
+    { id: "ny_pm", startMin: 13 * 60, endMin: 16 * 60 + 30, color: COLORS.sessNyPm }, // 13:00 - 16:30 ET
+  ];
+
+  const SVP_ROWS = 100;
+  const SVP_VALUE_AREA_PCT = 0.70;
+  const SVP_WIDTH_RATIO = 0.30;
+
+  const LOAD_THRESHOLD = 1500;
+  const TIMEZONE = "Asia/Seoul";
+  const FIELDS_PER_BAR = 7; // 7 x 4 bytes = 28 bytes/bar
+
+  const state = {
+    manifest: null,
+    nextChunkIdx: -1, // index of next older chunk to load
+    candles: [],
+    emas: [],
+    loading: false,
+  };
+
+  const elChart = document.getElementById("chart-container");
+  const elLoading = document.getElementById("loading-pill");
+
+  function formatDateParts(unixSec) {
+    const d = new Date(unixSec * 1000);
+    const fmt = new Intl.DateTimeFormat("en-CA", {
+      timeZone: TIMEZONE,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+    return Object.fromEntries(fmt.formatToParts(d).map((p) => [p.type, p.value]));
+  }
+
+  function formatCrosshairTime(unixSec) {
+    const p = formatDateParts(unixSec);
+    return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+  }
+
+  function formatTickMark(unixSec, tickMarkType) {
+    const p = formatDateParts(unixSec);
+    if (tickMarkType === 0) return p.year;
+    if (tickMarkType === 1) return `${p.year}-${p.month}`;
+    if (tickMarkType === 2) return `${p.month}-${p.day}`;
+    return `${p.hour}:${p.minute}`;
+  }
+
+  if (typeof window.LightweightCharts === "undefined") {
+    elChart.innerHTML =
+      '<div style="padding:24px;color:#f7f7f7">Lightweight Charts 라이브러리를 불러오지 못했습니다.</div>';
+    return;
+  }
+
+  const chart = LightweightCharts.createChart(elChart, {
+    layout: {
+      background: { type: LightweightCharts.ColorType.Solid, color: COLORS.bg },
+      textColor: COLORS.text,
+      fontSize: 11,
+      fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      attributionLogo: false,
+    },
+    grid: {
+      vertLines: { visible: false },
+      horzLines: { visible: false },
+    },
+    crosshair: {
+      mode: LightweightCharts.CrosshairMode.Normal,
+      vertLine: {
+        color: COLORS.crosshair,
+        width: 1,
+        style: LightweightCharts.LineStyle.Dashed,
+        labelBackgroundColor: "#262930",
+      },
+      horzLine: {
+        color: COLORS.crosshair,
+        width: 1,
+        style: LightweightCharts.LineStyle.Dashed,
+        labelBackgroundColor: "#262930",
+      },
+    },
+    rightPriceScale: {
+      borderColor: COLORS.border,
+      scaleMargins: { top: 0.08, bottom: 0.08 },
+    },
+    timeScale: {
+      borderColor: COLORS.border,
+      timeVisible: true,
+      secondsVisible: false,
+      rightOffset: 10,
+      barSpacing: 7,
+      minBarSpacing: 0.35,
+      tickMarkFormatter: (time, tickMarkType) => formatTickMark(time, tickMarkType),
+    },
+    localization: {
+      timeFormatter: (time) => formatCrosshairTime(time),
+    },
+    handleScroll: {
+      mouseWheel: true,
+      pressedMouseMove: true,
+      horzTouchDrag: true,
+      vertTouchDrag: true,
+    },
+    handleScale: {
+      axisPressedMouseMove: true,
+      mouseWheel: true,
+      pinch: true,
+    },
+  });
+
+  const candleSeries = chart.addCandlestickSeries({
+    upColor: COLORS.bull,
+    downColor: COLORS.bear,
+    borderUpColor: COLORS.bull,
+    borderDownColor: COLORS.bear,
+    wickUpColor: COLORS.bull,
+    wickDownColor: COLORS.bear,
+    priceLineVisible: false,
+    lastValueVisible: true,
+    priceFormat: {
+      type: "price",
+      precision: 2,
+      minMove: 0.25,
+    },
+  });
+
+  const emaSeries = chart.addLineSeries({
+    color: COLORS.ema,
+    lineWidth: 1,
+    lineType: LightweightCharts.LineType.Curved,
+    crosshairMarkerVisible: false,
+    priceLineVisible: false,
+    lastValueVisible: false,
+  });
+
+  // CME Globex trading day helper (18:00 ET rollover)
+  const etDateFmt = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/New_York",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  });
+
+  function getTradingDayKey(unixSec) {
+    return etDateFmt.format(new Date((unixSec + 6 * 3600) * 1000));
+  }
+
+  const etTimeFmt = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "America/New_York",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+
+  function getEtMinutes(unixSec) {
+    const str = etTimeFmt.format(new Date(unixSec * 1000));
+    const h = parseInt(str.slice(0, 2), 10) % 24;
+    const m = parseInt(str.slice(3, 5), 10);
+    return h * 60 + m;
+  }
+
+  function matchSessionDef(etMins) {
+    for (let i = 0; i < SESSION_DEFS.length; i++) {
+      const s = SESSION_DEFS[i];
+      if (etMins >= s.startMin && etMins < s.endMin) return s;
+    }
+    return null;
+  }
+
+  // Shared helper: exact CSS X mapping derived from two visible candles via timeToCoordinate
+  function buildIndexToCssX(timeScale, logicalRange, candles) {
+    const n = candles.length;
+    if (n < 2) return null;
+
+    let anchorIdx = Math.max(
+      0,
+      Math.min(n - 2, Math.floor((logicalRange.from + logicalRange.to) * 0.5))
+    );
+    let anchorX = timeScale.timeToCoordinate(candles[anchorIdx].time);
+    let nextX = timeScale.timeToCoordinate(candles[anchorIdx + 1].time);
+
+    if (anchorX === null || nextX === null) {
+      const lo = Math.max(0, Math.floor(logicalRange.from));
+      const hi = Math.min(n - 2, Math.ceil(logicalRange.to));
+      for (let k = lo; k <= hi; k++) {
+        const x0 = timeScale.timeToCoordinate(candles[k].time);
+        const x1 = timeScale.timeToCoordinate(candles[k + 1].time);
+        if (x0 !== null && x1 !== null) {
+          anchorIdx = k;
+          anchorX = x0;
+          nextX = x1;
+          break;
+        }
+      }
+    }
+    if (anchorX === null || nextX === null) return null;
+    const barStep = nextX - anchorX;
+    if (!(barStep > 0)) return null;
+    return (idx) => anchorX + (idx - anchorIdx) * barStep;
+  }
+
+  // 1. Session Boxes Primitive (Asia / London / NY AM / NY PM)
+  class SessionBoxPrimitive {
+    constructor() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+      this._candles = [];
+      this._boxes = [];
+    }
+
+    attached({ chart: c, series: s, requestUpdate }) {
+      this._chart = c;
+      this._series = s;
+      this._requestUpdate = requestUpdate;
+    }
+
+    detached() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+    }
+
+    setCandles(candles) {
+      this._candles = candles;
+      const boxes = [];
+      let active = null;
+
+      for (let i = 0; i < candles.length; i++) {
+        const c = candles[i];
+        const def = matchSessionDef(getEtMinutes(c.time));
+        if (!def) {
+          if (active) {
+            boxes.push(active);
+            active = null;
+          }
+          continue;
+        }
+
+        const dayKey = getTradingDayKey(c.time);
+        if (active && active.id === def.id && active.dayKey === dayKey) {
+          active.endIdx = i;
+          if (c.high > active.high) active.high = c.high;
+          if (c.low < active.low) active.low = c.low;
+        } else {
+          if (active) boxes.push(active);
+          active = {
+            id: def.id,
+            dayKey,
+            color: def.color,
+            startIdx: i,
+            endIdx: i,
+            high: c.high,
+            low: c.low,
+          };
+        }
+      }
+      if (active) boxes.push(active);
+
+      this._boxes = boxes;
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    paneViews() {
+      const self = this;
+      return [
+        {
+          zOrder: () => "bottom",
+          renderer: () => ({
+            draw(target) {
+              if (!self._chart || !self._series || self._boxes.length === 0) return;
+              const timeScale = self._chart.timeScale();
+              const logicalRange = timeScale.getVisibleLogicalRange();
+              if (!logicalRange) return;
+
+              const idxToCssX = buildIndexToCssX(timeScale, logicalRange, self._candles);
+              if (!idxToCssX) return;
+
+              target.useBitmapCoordinateSpace((scope) => {
+                const ctx = scope.context;
+                const hRatio = scope.horizontalPixelRatio;
+                const vRatio = scope.verticalPixelRatio;
+
+                ctx.save();
+                for (let i = 0; i < self._boxes.length; i++) {
+                  const box = self._boxes[i];
+                  if (box.endIdx < logicalRange.from - 2 || box.startIdx > logicalRange.to + 2) {
+                    continue;
+                  }
+
+                  const x0 = idxToCssX(box.startIdx - 0.5) * hRatio;
+                  const x1 = idxToCssX(box.endIdx + 0.5) * hRatio;
+                  const yTopCss = self._series.priceToCoordinate(box.high);
+                  const yBotCss = self._series.priceToCoordinate(box.low);
+                  if (yTopCss === null || yBotCss === null) continue;
+
+                  const y0 = Math.round(yTopCss * vRatio);
+                  const y1 = Math.round(yBotCss * vRatio);
+                  const w = Math.max(1, x1 - x0);
+                  const h = Math.max(1, y1 - y0);
+
+                  ctx.fillStyle = box.color;
+                  ctx.fillRect(x0, y0, w, h);
+                }
+                ctx.restore();
+              });
+            },
+          }),
+        },
+      ];
+    }
+  }
+
+  // 2. Vertical Dashed Session Separator (between previous close & next session open)
+  class DaySeparatorPrimitive {
+    constructor() {
+      this._chart = null;
+      this._requestUpdate = null;
+      this._breakTimes = [];
+    }
+
+    attached({ chart: c, requestUpdate }) {
+      this._chart = c;
+      this._requestUpdate = requestUpdate;
+    }
+
+    detached() {
+      this._chart = null;
+      this._requestUpdate = null;
+    }
+
+    setCandles(candles) {
+      const breaks = [];
+      let prevDay = null;
+      for (let i = 0; i < candles.length; i++) {
+        const t = candles[i].time;
+        const day = getTradingDayKey(t);
+        if (prevDay !== null && day !== prevDay) {
+          breaks.push({ prevTime: candles[i - 1].time, currTime: t });
+        }
+        prevDay = day;
+      }
+      this._breakTimes = breaks;
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    paneViews() {
+      const self = this;
+      return [
+        {
+          zOrder: () => "bottom",
+          renderer: () => ({
+            draw(target) {
+              if (!self._chart || self._breakTimes.length === 0) return;
+              const timeScale = self._chart.timeScale();
+              const visibleRange = timeScale.getVisibleRange();
+              if (!visibleRange) return;
+
+              target.useBitmapCoordinateSpace((scope) => {
+                const ctx = scope.context;
+                const hRatio = scope.horizontalPixelRatio;
+                const vRatio = scope.verticalPixelRatio;
+                const height = scope.bitmapSize.height;
+
+                ctx.save();
+                ctx.strokeStyle = COLORS.dayBreak;
+                ctx.lineWidth = 1;
+                ctx.setLineDash([3 * vRatio, 3 * vRatio]);
+
+                for (let i = 0; i < self._breakTimes.length; i++) {
+                  const { prevTime, currTime } = self._breakTimes[i];
+                  if (currTime < visibleRange.from) continue;
+                  if (prevTime > visibleRange.to) break;
+                  const xPrev = timeScale.timeToCoordinate(prevTime);
+                  const xCurr = timeScale.timeToCoordinate(currTime);
+                  if (xPrev === null || xCurr === null) continue;
+                  const midCoord = (xPrev + xCurr) * 0.5;
+                  const x = Math.round(midCoord * hRatio) + 0.5;
+                  ctx.beginPath();
+                  ctx.moveTo(x, 0);
+                  ctx.lineTo(x, height);
+                  ctx.stroke();
+                }
+
+                ctx.restore();
+              });
+            },
+          }),
+        },
+      ];
+    }
+  }
+
+  // 3. Session Volume Profile Primitive (Row Size 100, 70% Value Area)
+  function computeSessionProfile(candles, startIdx, endIdx) {
+    let minP = Infinity;
+    let maxP = -Infinity;
+    for (let i = startIdx; i <= endIdx; i++) {
+      if (candles[i].low < minP) minP = candles[i].low;
+      if (candles[i].high > maxP) maxP = candles[i].high;
+    }
+    if (!Number.isFinite(minP) || !Number.isFinite(maxP) || maxP <= minP) {
+      return null;
+    }
+
+    const rowHeight = (maxP - minP) / SVP_ROWS;
+    const upVol = new Float64Array(SVP_ROWS);
+    const dnVol = new Float64Array(SVP_ROWS);
+    let totalSessionVol = 0;
+
+    for (let i = startIdx; i <= endIdx; i++) {
+      const c = candles[i];
+      const vol = c.volume || 0;
+      if (vol <= 0) continue;
+      totalSessionVol += vol;
+      const isUp = c.close >= c.open;
+      const target = isUp ? upVol : dnVol;
+
+      const lo = c.low;
+      const hi = c.high;
+      if (hi <= lo) {
+        const r = Math.max(0, Math.min(SVP_ROWS - 1, Math.floor((lo - minP) / rowHeight)));
+        target[r] += vol;
+      } else {
+        const rStart = Math.max(0, Math.min(SVP_ROWS - 1, Math.floor((lo - minP) / rowHeight)));
+        const rEnd = Math.max(0, Math.min(SVP_ROWS - 1, Math.floor((hi - minP) / rowHeight)));
+        if (rStart === rEnd) {
+          target[rStart] += vol;
+        } else {
+          const span = hi - lo;
+          for (let r = rStart; r <= rEnd; r++) {
+            const binLo = minP + r * rowHeight;
+            const binHi = binLo + rowHeight;
+            const overlap = Math.min(hi, binHi) - Math.max(lo, binLo);
+            if (overlap > 0) {
+              target[r] += vol * (overlap / span);
+            }
+          }
+        }
+      }
+    }
+
+    if (totalSessionVol <= 0) return null;
+
+    const totVol = new Float64Array(SVP_ROWS);
+    let pocIdx = 0;
+    let maxRowVol = 0;
+    for (let r = 0; r < SVP_ROWS; r++) {
+      const tv = upVol[r] + dnVol[r];
+      totVol[r] = tv;
+      if (tv > maxRowVol) {
+        maxRowVol = tv;
+        pocIdx = r;
+      }
+    }
+
+    const targetVol = totalSessionVol * SVP_VALUE_AREA_PCT;
+    let vaLow = pocIdx;
+    let vaHigh = pocIdx;
+    let accVol = totVol[pocIdx];
+
+    while (accVol < targetVol && (vaLow > 0 || vaHigh < SVP_ROWS - 1)) {
+      const up1 = vaHigh + 1 < SVP_ROWS ? totVol[vaHigh + 1] : 0;
+      const up2 = vaHigh + 2 < SVP_ROWS ? totVol[vaHigh + 2] : 0;
+      const dn1 = vaLow - 1 >= 0 ? totVol[vaLow - 1] : 0;
+      const dn2 = vaLow - 2 >= 0 ? totVol[vaLow - 2] : 0;
+
+      const canUp = vaHigh < SVP_ROWS - 1;
+      const canDn = vaLow > 0;
+
+      if (canUp && (!canDn || up1 + up2 >= dn1 + dn2)) {
+        if (vaHigh + 1 < SVP_ROWS) {
+          vaHigh++;
+          accVol += totVol[vaHigh];
+        }
+        if (accVol < targetVol && vaHigh + 1 < SVP_ROWS) {
+          vaHigh++;
+          accVol += totVol[vaHigh];
+        }
+      } else if (canDn) {
+        if (vaLow - 1 >= 0) {
+          vaLow--;
+          accVol += totVol[vaLow];
+        }
+        if (accVol < targetVol && vaLow - 1 >= 0) {
+          vaLow--;
+          accVol += totVol[vaLow];
+        }
+      } else {
+        break;
+      }
+    }
+
+    return {
+      startIdx,
+      endIdx,
+      minP,
+      maxP,
+      rowHeight,
+      upVol,
+      dnVol,
+      maxRowVol,
+      pocPrice: minP + (pocIdx + 0.5) * rowHeight,
+      vahPrice: minP + (vaHigh + 1) * rowHeight,
+      valPrice: minP + vaLow * rowHeight,
+      vaLow,
+      vaHigh,
+    };
+  }
+
+  class SessionVolumeProfilePrimitive {
+    constructor() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+      this._candles = [];
+      this._sessions = [];
+    }
+
+    attached({ chart: c, series: s, requestUpdate }) {
+      this._chart = c;
+      this._series = s;
+      this._requestUpdate = requestUpdate;
+    }
+
+    detached() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+    }
+
+    setCandles(candles) {
+      this._candles = candles;
+      const sessions = [];
+      if (candles.length === 0) {
+        this._sessions = sessions;
+        if (this._requestUpdate) this._requestUpdate();
+        return;
+      }
+
+      let segStart = 0;
+      let curDay = getTradingDayKey(candles[0].time);
+      for (let i = 1; i < candles.length; i++) {
+        const day = getTradingDayKey(candles[i].time);
+        if (day !== curDay) {
+          const prof = computeSessionProfile(candles, segStart, i - 1);
+          if (prof) sessions.push(prof);
+          segStart = i;
+          curDay = day;
+        }
+      }
+      const lastProf = computeSessionProfile(candles, segStart, candles.length - 1);
+      if (lastProf) sessions.push(lastProf);
+
+      this._sessions = sessions;
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    paneViews() {
+      const self = this;
+      return [
+        {
+          zOrder: () => "bottom",
+          renderer: () => ({
+            draw(target) {
+              if (
+                !self._chart ||
+                !self._series ||
+                self._candles.length < 2 ||
+                self._sessions.length === 0
+              ) {
+                return;
+              }
+              const timeScale = self._chart.timeScale();
+              const logicalRange = timeScale.getVisibleLogicalRange();
+              if (!logicalRange) return;
+
+              const idxToCssX = buildIndexToCssX(timeScale, logicalRange, self._candles);
+              if (!idxToCssX) return;
+
+              target.useBitmapCoordinateSpace((scope) => {
+                const ctx = scope.context;
+                const hRatio = scope.horizontalPixelRatio;
+                const vRatio = scope.verticalPixelRatio;
+                const viewW = scope.bitmapSize.width;
+
+                ctx.save();
+
+                for (let s = 0; s < self._sessions.length; s++) {
+                  const prof = self._sessions[s];
+                  if (prof.endIdx < logicalRange.from - 2 || prof.startIdx > logicalRange.to + 2) {
+                    continue;
+                  }
+
+                  const xStart = idxToCssX(prof.startIdx - 0.5) * hRatio;
+                  const xEnd = idxToCssX(prof.endIdx + 0.5) * hRatio;
+                  const sessionWidth = Math.max(0, xEnd - xStart);
+                  if (sessionWidth < 2) continue;
+
+                  const maxBarW = sessionWidth * SVP_WIDTH_RATIO;
+
+                  for (let r = 0; r < SVP_ROWS; r++) {
+                    const uVol = prof.upVol[r];
+                    const dVol = prof.dnVol[r];
+                    if (uVol <= 0 && dVol <= 0) continue;
+
+                    const binLo = prof.minP + r * prof.rowHeight;
+                    const binHi = binLo + prof.rowHeight;
+                    const yTopCss = self._series.priceToCoordinate(binHi);
+                    const yBotCss = self._series.priceToCoordinate(binLo);
+                    if (yTopCss === null || yBotCss === null) continue;
+
+                    const yTop = Math.round(yTopCss * vRatio);
+                    const yBot = Math.round(yBotCss * vRatio);
+                    let barH = yBot - yTop;
+                    if (barH <= 0) barH = 1;
+                    const drawH = barH >= 3 ? barH - 1 : barH;
+
+                    const upW = (uVol / prof.maxRowVol) * maxBarW;
+                    const dnW = (dVol / prof.maxRowVol) * maxBarW;
+                    const inVa = r >= prof.vaLow && r <= prof.vaHigh;
+
+                    if (upW > 0.25) {
+                      ctx.fillStyle = inVa ? COLORS.svpVaUp : COLORS.svpUp;
+                      ctx.fillRect(xStart, yTop, upW, drawH);
+                    }
+                    if (dnW > 0.25) {
+                      ctx.fillStyle = inVa ? COLORS.svpVaDown : COLORS.svpDown;
+                      ctx.fillRect(xStart + upW, yTop, dnW, drawH);
+                    }
+                  }
+
+                  const lineX0 = Math.max(0, xStart);
+                  const lineX1 = Math.min(viewW, xEnd);
+                  if (lineX1 <= lineX0) continue;
+
+                  ctx.lineWidth = 1;
+
+                  ctx.strokeStyle = COLORS.svpVaLine;
+                  for (const price of [prof.vahPrice, prof.valPrice]) {
+                    const yCss = self._series.priceToCoordinate(price);
+                    if (yCss === null) continue;
+                    const y = Math.round(yCss * vRatio) + 0.5;
+                    ctx.beginPath();
+                    ctx.moveTo(lineX0, y);
+                    ctx.lineTo(lineX1, y);
+                    ctx.stroke();
+                  }
+
+                  const pocYCss = self._series.priceToCoordinate(prof.pocPrice);
+                  if (pocYCss !== null) {
+                    const y = Math.round(pocYCss * vRatio) + 0.5;
+                    ctx.strokeStyle = COLORS.svpPoc;
+                    ctx.beginPath();
+                    ctx.moveTo(lineX0, y);
+                    ctx.lineTo(lineX1, y);
+                    ctx.stroke();
+                  }
+                }
+
+                ctx.restore();
+              });
+            },
+          }),
+        },
+      ];
+    }
+  }
+
+  // Attach in back-to-front order: Session Boxes -> Day Separator -> Session Volume Profile
+  const sessionBoxes = new SessionBoxPrimitive();
+  candleSeries.attachPrimitive(sessionBoxes);
+
+  const daySeparator = new DaySeparatorPrimitive();
+  candleSeries.attachPrimitive(daySeparator);
+
+  const svpPrimitive = new SessionVolumeProfilePrimitive();
+  candleSeries.attachPrimitive(svpPrimitive);
+
+  const resizeObserver = new ResizeObserver((entries) => {
+    for (const entry of entries) {
+      const { width, height } = entry.contentRect;
+      chart.applyOptions({ width, height });
+    }
+  });
+  resizeObserver.observe(elChart);
+
+  // Decode 28-byte little-endian binary chunk into candles + emas
+  function decodeChunk(buffer) {
+    const u32 = new Uint32Array(buffer);
+    const i32 = new Int32Array(buffer);
+    const count = Math.floor(u32.length / FIELDS_PER_BAR);
+    const candles = new Array(count);
+    const emas = new Array(count);
+
+    for (let i = 0; i < count; i++) {
+      const base = i * FIELDS_PER_BAR;
+      const time = u32[base];
+      candles[i] = {
+        time,
+        open: i32[base + 1] * 0.01,
+        high: i32[base + 2] * 0.01,
+        low: i32[base + 3] * 0.01,
+        close: i32[base + 4] * 0.01,
+        volume: u32[base + 5],
+      };
+      emas[i] = {
+        time,
+        value: i32[base + 6] * 0.01,
+      };
+    }
+    return { candles, emas };
+  }
+
+  function setLoading(flag) {
+    state.loading = flag;
+    elLoading.classList.toggle("hidden", !flag);
+  }
+
+  async function fetchChunk(chunkIdx) {
+    const info = state.manifest.chunks[chunkIdx];
+    const res = await fetch(`/data/${info.file}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${info.file}`);
+    const buf = await res.arrayBuffer();
+    return decodeChunk(buf);
+  }
+
+  async function loadInitial() {
+    if (state.loading) return;
+    setLoading(true);
+    try {
+      const res = await fetch("/data/manifest.json");
+      if (!res.ok) throw new Error(`HTTP ${res.status} for manifest.json`);
+      state.manifest = await res.json();
+
+      const lastIdx = state.manifest.chunks.length - 1;
+      if (lastIdx < 0) return;
+
+      const { candles, emas } = await fetchChunk(lastIdx);
+      state.nextChunkIdx = lastIdx - 1;
+      state.candles = candles;
+      state.emas = emas;
+
+      candleSeries.setData(state.candles);
+      emaSeries.setData(state.emas);
+      sessionBoxes.setCandles(state.candles);
+      daySeparator.setCandles(state.candles);
+      svpPrimitive.setCandles(state.candles);
+
+      if (candles.length > 0) {
+        const n = candles.length;
+        chart.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, n - 180),
+          to: n + 8,
+        });
+      }
+    } catch (err) {
+      console.error("Failed to load initial chart data:", err);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadMoreLeft() {
+    if (state.loading || state.nextChunkIdx < 0) return;
+    setLoading(true);
+    try {
+      const logicalRange = chart.timeScale().getVisibleLogicalRange();
+      const { candles, emas } = await fetchChunk(state.nextChunkIdx);
+      state.nextChunkIdx -= 1;
+
+      if (candles.length === 0) return;
+
+      const added = candles.length;
+      state.candles = candles.concat(state.candles);
+      state.emas = emas.concat(state.emas);
+
+      candleSeries.setData(state.candles);
+      emaSeries.setData(state.emas);
+      sessionBoxes.setCandles(state.candles);
+      daySeparator.setCandles(state.candles);
+      svpPrimitive.setCandles(state.candles);
+
+      if (logicalRange) {
+        chart.timeScale().setVisibleLogicalRange({
+          from: logicalRange.from + added,
+          to: logicalRange.to + added,
+        });
+      }
+    } catch (err) {
+      console.error("Failed to load older chunk:", err);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
+    if (!range || state.loading || state.candles.length === 0) return;
+    if (range.from < LOAD_THRESHOLD && state.nextChunkIdx >= 0) {
+      loadMoreLeft();
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.altKey && (e.key === "r" || e.key === "R")) {
+      e.preventDefault();
+      chart.priceScale("right").applyOptions({ autoScale: true });
+      if (state.candles.length > 0) {
+        const n = state.candles.length;
+        chart.timeScale().setVisibleLogicalRange({
+          from: Math.max(0, n - 180),
+          to: n + 8,
+        });
+      }
+    }
+  });
+
+  loadInitial();
+})();

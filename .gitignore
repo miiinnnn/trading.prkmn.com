@@ -1,0 +1,14 @@
+# Raw & intermediate large market data (kept locally, not deployed to Vercel)
+*.zip
+data/raw/
+data/processed/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS / IDE
+.DS_Store
+Thumbs.db
