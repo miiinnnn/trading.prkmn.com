@@ -1,7 +1,9 @@
 :root {
   --bg: #0f0f0f;
-  --border: #1e1e1e;
-  --text-muted: #7c828d;
+  --border: #1a1a1a;
+  --text-on: #e5e7eb;
+  --text-off: #52565e;
+  --hover-bg: #1c1c1c;
 }
 
 * {
@@ -15,15 +17,138 @@ body {
   width: 100%;
   height: 100%;
   background: var(--bg);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
   overflow: hidden;
   user-select: none;
   -webkit-font-smoothing: antialiased;
 }
 
-.chart-stage {
-  position: relative;
+.app-shell {
+  display: flex;
+  flex-direction: column;
   width: 100vw;
   height: 100vh;
+  background: var(--bg);
+}
+
+.top-bar {
+  height: 40px;
+  min-height: 40px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  z-index: 20;
+}
+
+.brand-title {
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  color: var(--text-on);
+}
+
+.top-spacer {
+  flex: 1;
+}
+
+.clock-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.clock-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.clock-label {
+  color: var(--text-off);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+.clock-time {
+  color: #c8cdd6;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.clock-sep {
+  color: #2e323a;
+}
+
+.workspace {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  background: var(--bg);
+}
+
+/* 60px Left Sidebar */
+.side-bar {
+  width: 60px;
+  min-width: 60px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 0;
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+  z-index: 20;
+}
+
+.side-group {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.side-spacer {
+  flex: 1;
+}
+
+.side-btn {
+  width: 40px;
+  height: 40px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-off);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.side-btn:hover {
+  background: var(--hover-bg);
+  color: #b8bcc4;
+}
+
+.side-btn.active {
+  background: transparent;
+  color: var(--text-on);
+}
+
+.side-btn.active:hover {
+  background: var(--hover-bg);
+  color: #ffffff;
+}
+
+.chart-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
   background: var(--bg);
 }
 
@@ -41,8 +166,7 @@ body {
   border-radius: 999px;
   background: rgba(20, 20, 20, 0.9);
   border: 1px solid var(--border);
-  color: var(--text-muted);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans KR", sans-serif;
+  color: var(--text-off);
   font-size: 11px;
   pointer-events: none;
   transition: opacity 0.15s ease;
@@ -50,4 +174,56 @@ body {
 
 .loading-pill.hidden {
   opacity: 0;
+}
+
+/* Native TradingView-style Flat Bottom Bar */
+.bottom-bar {
+  height: 28px;
+  min-height: 28px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 0 8px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
+  z-index: 20;
+}
+
+.bottom-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.toggle-btn {
+  height: 22px;
+  padding: 0 7px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--text-off);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 400;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.toggle-btn:hover {
+  background: var(--hover-bg);
+  color: #b8bcc4;
+}
+
+.toggle-btn.active {
+  background: transparent;
+  color: var(--text-on);
+  font-weight: 500;
+}
+
+.toggle-btn.active:hover {
+  background: var(--hover-bg);
+  color: #ffffff;
 }

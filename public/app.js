@@ -41,8 +41,14 @@
   const state = {
     manifest: null,
     nextChunkIdx: -1, // index of next older chunk to load
+    adjCandles: [],
+    adjEmas: [],
     candles: [],
     emas: [],
+    showEma: true,
+    showSvp: true,
+    showSession: true,
+    useAdj: true,
     loading: false,
   };
 
@@ -111,7 +117,7 @@
     },
     rightPriceScale: {
       borderColor: COLORS.border,
-      scaleMargins: { top: 0.08, bottom: 0.08 },
+      scaleMargins: { top: 0.20, bottom: 0.20 },
     },
     timeScale: {
       borderColor: COLORS.border,
@@ -237,6 +243,12 @@
       this._requestUpdate = null;
       this._candles = [];
       this._boxes = [];
+      this._visible = true;
+    }
+
+    setVisible(flag) {
+      this._visible = flag;
+      if (this._requestUpdate) this._requestUpdate();
     }
 
     attached({ chart: c, series: s, requestUpdate }) {
@@ -298,7 +310,7 @@
           zOrder: () => "bottom",
           renderer: () => ({
             draw(target) {
-              if (!self._chart || !self._series || self._boxes.length === 0) return;
+              if (!self._visible || !self._chart || !self._series || self._boxes.length === 0) return;
               const timeScale = self._chart.timeScale();
               const logicalRange = timeScale.getVisibleLogicalRange();
               if (!logicalRange) return;
@@ -545,6 +557,12 @@
       this._requestUpdate = null;
       this._candles = [];
       this._sessions = [];
+      this._visible = true;
+    }
+
+    setVisible(flag) {
+      this._visible = flag;
+      if (this._requestUpdate) this._requestUpdate();
     }
 
     attached({ chart: c, series: s, requestUpdate }) {
@@ -594,6 +612,7 @@
           renderer: () => ({
             draw(target) {
               if (
+                !self._visible ||
                 !self._chart ||
                 !self._series ||
                 self._candles.length < 2 ||
@@ -755,6 +774,103 @@
     return decodeChunk(buf);
   }
 
+  // Build display series according to B-ADJ toggle using manifest.adj_segments
+  function buildDisplaySeries(adjCandles, adjEmas, useAdj) {
+    if (useAdj || !state.manifest || !state.manifest.adj_segments) {
+      return { candles: adjCandles, emas: adjEmas };
+    }
+    const segs = state.manifest.adj_segments;
+    const n = adjCandles.length;
+    const candles = new Array(n);
+    const emas = new Array(n);
+    let segIdx = 0;
+
+    for (let i = 0; i < n; i++) {
+      const c = adjCandles[i];
+      const t = c.time;
+      while (segIdx + 1 < segs.length && segs[segIdx + 1].start <= t) {
+        segIdx++;
+      }
+      const off = segs[segIdx].offset;
+      if (off === 0) {
+        candles[i] = c;
+        emas[i] = adjEmas[i];
+      } else {
+        candles[i] = {
+          time: t,
+          open: Math.round((c.open - off) * 100) / 100,
+          high: Math.round((c.high - off) * 100) / 100,
+          low: Math.round((c.low - off) * 100) / 100,
+          close: Math.round((c.close - off) * 100) / 100,
+          volume: c.volume,
+        };
+        emas[i] = {
+          time: t,
+          value: Math.round((adjEmas[i].value - off) * 100) / 100,
+        };
+      }
+    }
+    return { candles, emas };
+  }
+
+  function renderAllSeries() {
+    const built = buildDisplaySeries(state.adjCandles, state.adjEmas, state.useAdj);
+    state.candles = built.candles;
+    state.emas = built.emas;
+
+    candleSeries.setData(state.candles);
+    emaSeries.setData(state.emas);
+    sessionBoxes.setCandles(state.candles);
+    daySeparator.setCandles(state.candles);
+    svpPrimitive.setCandles(state.candles);
+  }
+
+  // Find the last fully completed CME daily session and frame it centered (80% width, 40% height via scaleMargins)
+  function focusLastCompletedSession() {
+    const candles = state.candles;
+    if (!candles || candles.length === 0) return;
+
+    // Group contiguous CME trading day segments
+    const segments = [];
+    let segStart = 0;
+    let curDay = getTradingDayKey(candles[0].time);
+    for (let i = 1; i < candles.length; i++) {
+      const day = getTradingDayKey(candles[i].time);
+      if (day !== curDay) {
+        segments.push({ start: segStart, end: i - 1, day: curDay });
+        segStart = i;
+        curDay = day;
+      }
+    }
+    segments.push({ start: segStart, end: candles.length - 1, day: curDay });
+
+    // Pick the last segment that is a full completed session (>= 1000 1m bars and closed near 16:55+ ET)
+    let target = segments[segments.length - 1];
+    for (let i = segments.length - 1; i >= 0; i--) {
+      const seg = segments[i];
+      const count = seg.end - seg.start + 1;
+      const lastEtMin = getEtMinutes(candles[seg.end].time);
+      const isClosedNearEnd = lastEtMin >= 16 * 60 + 50 && lastEtMin <= 17 * 60 + 5;
+      const hasNextSession = i < segments.length - 1;
+      if (count >= 1000 && (hasNextSession || isClosedNearEnd)) {
+        target = seg;
+        break;
+      }
+    }
+
+    const len = target.end - target.start + 1;
+    // Session occupies 80% of horizontal width centered => 10% padding on each side (0.125 * len)
+    const pad = len * 0.125;
+    chart.priceScale("right").applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.20, bottom: 0.20 },
+    });
+    chart.timeScale().setVisibleLogicalRange({
+      from: target.start - pad,
+      to: target.end + pad,
+    });
+  }
+
   async function loadInitial() {
     if (state.loading) return;
     setLoading(true);
@@ -763,27 +879,26 @@
       if (!res.ok) throw new Error(`HTTP ${res.status} for manifest.json`);
       state.manifest = await res.json();
 
-      const lastIdx = state.manifest.chunks.length - 1;
-      if (lastIdx < 0) return;
+      let idx = state.manifest.chunks.length - 1;
+      if (idx < 0) return;
 
-      const { candles, emas } = await fetchChunk(lastIdx);
-      state.nextChunkIdx = lastIdx - 1;
-      state.candles = candles;
-      state.emas = emas;
-
-      candleSeries.setData(state.candles);
-      emaSeries.setData(state.emas);
-      sessionBoxes.setCandles(state.candles);
-      daySeparator.setCandles(state.candles);
-      svpPrimitive.setCandles(state.candles);
-
-      if (candles.length > 0) {
-        const n = candles.length;
-        chart.timeScale().setVisibleLogicalRange({
-          from: Math.max(0, n - 180),
-          to: n + 8,
-        });
+      // Ensure at least ~5,000 bars (~3.5+ full sessions) are loaded initially
+      // (the trailing remainder chunk can be small, e.g. 183 bars)
+      let allCandles = [];
+      let allEmas = [];
+      while (idx >= 0 && allCandles.length < 5000) {
+        const { candles, emas } = await fetchChunk(idx);
+        allCandles = candles.concat(allCandles);
+        allEmas = emas.concat(allEmas);
+        idx -= 1;
       }
+
+      state.nextChunkIdx = idx;
+      state.adjCandles = allCandles;
+      state.adjEmas = allEmas;
+
+      renderAllSeries();
+      focusLastCompletedSession();
     } catch (err) {
       console.error("Failed to load initial chart data:", err);
     } finally {
@@ -802,14 +917,10 @@
       if (candles.length === 0) return;
 
       const added = candles.length;
-      state.candles = candles.concat(state.candles);
-      state.emas = emas.concat(state.emas);
+      state.adjCandles = candles.concat(state.adjCandles);
+      state.adjEmas = emas.concat(state.adjEmas);
 
-      candleSeries.setData(state.candles);
-      emaSeries.setData(state.emas);
-      sessionBoxes.setCandles(state.candles);
-      daySeparator.setCandles(state.candles);
-      svpPrimitive.setCandles(state.candles);
+      renderAllSeries();
 
       if (logicalRange) {
         chart.timeScale().setVisibleLogicalRange({
@@ -824,6 +935,36 @@
     }
   }
 
+  // Bottom bar toggles: EMA, SVP, Session, B-ADJ
+  document.getElementById("toggle-ema").addEventListener("click", (e) => {
+    state.showEma = !state.showEma;
+    e.currentTarget.classList.toggle("active", state.showEma);
+    emaSeries.applyOptions({ visible: state.showEma });
+  });
+
+  document.getElementById("toggle-svp").addEventListener("click", (e) => {
+    state.showSvp = !state.showSvp;
+    e.currentTarget.classList.toggle("active", state.showSvp);
+    svpPrimitive.setVisible(state.showSvp);
+  });
+
+  document.getElementById("toggle-session").addEventListener("click", (e) => {
+    state.showSession = !state.showSession;
+    e.currentTarget.classList.toggle("active", state.showSession);
+    sessionBoxes.setVisible(state.showSession);
+  });
+
+  document.getElementById("toggle-adj").addEventListener("click", (e) => {
+    const logicalRange = chart.timeScale().getVisibleLogicalRange();
+    state.useAdj = !state.useAdj;
+    e.currentTarget.classList.toggle("active", state.useAdj);
+    renderAllSeries();
+    if (logicalRange) {
+      chart.timeScale().setVisibleLogicalRange(logicalRange);
+    }
+    chart.priceScale("right").applyOptions({ autoScale: true });
+  });
+
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     if (!range || state.loading || state.candles.length === 0) return;
     if (range.from < LOAD_THRESHOLD && state.nextChunkIdx >= 0) {
@@ -831,17 +972,45 @@
     }
   });
 
+  // Live Seoul (KST) & New York (ET) clocks in top bar
+  const elClockKst = document.getElementById("clock-kst");
+  const elClockNyc = document.getElementById("clock-nyc");
+  if (elClockKst && elClockNyc) {
+    const kstClockFmt = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "Asia/Seoul",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    const nycClockFmt = new Intl.DateTimeFormat("en-GB", {
+      timeZone: "America/New_York",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+    });
+    const updateClocks = () => {
+      const now = new Date();
+      elClockKst.textContent = kstClockFmt.format(now);
+      elClockNyc.textContent = nycClockFmt.format(now);
+    };
+    updateClocks();
+    setInterval(updateClocks, 1000);
+  }
+
+  // Left sidebar actions
+  const navReset = document.getElementById("nav-reset");
+  if (navReset) {
+    navReset.addEventListener("click", () => {
+      focusLastCompletedSession();
+    });
+  }
+
   window.addEventListener("keydown", (e) => {
     if (e.altKey && (e.key === "r" || e.key === "R")) {
       e.preventDefault();
-      chart.priceScale("right").applyOptions({ autoScale: true });
-      if (state.candles.length > 0) {
-        const n = state.candles.length;
-        chart.timeScale().setVisibleLogicalRange({
-          from: Math.max(0, n - 180),
-          to: n + 8,
-        });
-      }
+      focusLastCompletedSession();
     }
   });
 

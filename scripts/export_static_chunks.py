@@ -104,6 +104,19 @@ def main() -> None:
         )
         chunk_idx += 1
 
+    # Extract contiguous adj_offset segments (one per contract rollover, ~21 items)
+    offsets = df["adj_offset"].to_numpy(dtype=np.float64)
+    times_arr = records["time"]
+    adj_segments: list[dict] = []
+    if n > 0:
+        cur_off = float(offsets[0])
+        adj_segments.append({"start": int(times_arr[0]), "offset": round(cur_off, 2)})
+        for i in range(1, n):
+            off = float(offsets[i])
+            if off != cur_off:
+                cur_off = off
+                adj_segments.append({"start": int(times_arr[i]), "offset": round(cur_off, 2)})
+
     manifest = {
         "version": 1,
         "stride": RECORD_DTYPE.itemsize,
@@ -111,6 +124,7 @@ def main() -> None:
         "total_bars": int(n),
         "start_time": int(records["time"][0]),
         "end_time": int(records["time"][-1]),
+        "adj_segments": adj_segments,
         "chunks": chunks_meta,
     }
     manifest_path = OUT_DIR / "manifest.json"
