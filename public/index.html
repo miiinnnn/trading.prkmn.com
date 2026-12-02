@@ -4,7 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>trading with PRKMN</title>
-  <link rel="stylesheet" href="/styles.css?v=13" />
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="stylesheet" href="/styles.css?v=30" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -33,15 +34,6 @@
             </svg>
           </button>
 
-          <button id="nav-dashboard" class="side-btn" type="button" title="Dashboard">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="3" width="7" height="7" rx="1" />
-              <rect x="14" y="3" width="7" height="7" rx="1" />
-              <rect x="3" y="14" width="7" height="7" rx="1" />
-              <rect x="14" y="14" width="7" height="7" rx="1" />
-            </svg>
-          </button>
-
           <button id="nav-search" class="side-btn" type="button" title="Search">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="11" cy="11" r="7" />
@@ -51,16 +43,20 @@
 
           <button id="nav-trades" class="side-btn" type="button" title="Trades">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M5 4h11a2 2 0 0 1 2 2v14H7a2 2 0 0 1-2-2V4z" />
-              <line x1="9" y1="9" x2="14" y2="9" />
-              <line x1="9" y1="13" x2="14" y2="13" />
+              <path d="M12 20h9" />
+              <path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
             </svg>
           </button>
 
-          <button id="nav-human" class="side-btn" type="button" title="인간지표">
+          <button id="nav-news" class="side-btn" type="button" title="News">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="12" cy="8" r="3.5" />
-              <path d="M5 20a7 7 0 0 1 14 0" />
+              <rect x="3" y="4.5" width="18" height="16.5" rx="2" />
+              <line x1="16" y1="2.5" x2="16" y2="6.5" />
+              <line x1="8" y1="2.5" x2="8" y2="6.5" />
+              <line x1="3" y1="10" x2="21" y2="10" />
+              <circle cx="8.5" cy="14.5" r="1" fill="currentColor" stroke="none" />
+              <circle cx="12" cy="14.5" r="1" fill="currentColor" stroke="none" />
+              <circle cx="15.5" cy="14.5" r="1" fill="currentColor" stroke="none" />
             </svg>
           </button>
 
@@ -68,17 +64,6 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3" />
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
-            </svg>
-          </button>
-        </div>
-
-        <div class="side-spacer"></div>
-
-        <div class="side-group">
-          <button id="nav-reset" class="side-btn" type="button" title="차트 초기화 (Alt+R)">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-              <path d="M3 3v5h5" />
             </svg>
           </button>
         </div>
@@ -91,110 +76,47 @@
         <!-- Slide-over Side Panel (overlays chart from the left) -->
         <section id="side-drawer" class="side-drawer" aria-hidden="true">
           <div id="drawer-body" class="drawer-body">
-            <!-- Dashboard Panel Shell -->
-            <div id="panel-dashboard" class="panel-view hidden">
-              <div class="panel-top">
-                <span class="panel-heading">Dashboard</span>
-                <div class="seg-group">
-                  <button class="seg-btn active" type="button">Today</button>
-                  <button class="seg-btn" type="button">Week</button>
-                  <button class="seg-btn" type="button">Month</button>
-                </div>
-              </div>
-
-              <div class="stat-strip stat-4">
-                <div class="stat-cell">
-                  <span class="stat-label">누적 손익</span>
-                  <span class="stat-val">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label">승률</span>
-                  <span class="stat-val">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label">총 매매</span>
-                  <span class="stat-val">0</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label">최대 낙폭</span>
-                  <span class="stat-val">—</span>
-                </div>
-              </div>
-
-              <div class="sub-block">
-                <span class="sub-label">세션별 성과</span>
-                <div class="stat-strip stat-4">
-                  <div class="stat-cell">
-                    <span class="stat-label">Asia</span>
-                    <span class="stat-val">—</span>
-                  </div>
-                  <div class="stat-cell">
-                    <span class="stat-label">London</span>
-                    <span class="stat-val">—</span>
-                  </div>
-                  <div class="stat-cell">
-                    <span class="stat-label">NY AM</span>
-                    <span class="stat-val">—</span>
-                  </div>
-                  <div class="stat-cell">
-                    <span class="stat-label">NY PM</span>
-                    <span class="stat-val">—</span>
-                  </div>
-                </div>
-              </div>
-
-              <div class="list-wrap">
-                <div class="list-head dash-cols">
-                  <span>최근 요약</span>
-                  <span class="align-r">값</span>
-                </div>
-                <div class="empty-state">표시할 대시보드 데이터가 없습니다.</div>
-              </div>
-            </div>
-
-            <!-- Search Panel Shell -->
+            <!-- Search Panel (Minimal VA Touch Pattern Explorer) -->
             <div id="panel-search" class="panel-view hidden">
               <div class="panel-top">
                 <span class="panel-heading">Search</span>
-                <div class="seg-group" id="search-window-group">
-                  <button class="seg-btn" type="button" data-win="30m">30m</button>
-                  <button class="seg-btn active" type="button" data-win="1h">1h</button>
-                  <button class="seg-btn" type="button" data-win="session">Session</button>
+                <div class="seg-group" id="pat-k-group">
+                  <button class="seg-btn active" type="button" data-k="all">All</button>
+                  <button class="seg-btn" type="button" data-k="0">0</button>
+                  <button class="seg-btn" type="button" data-k="1">1</button>
+                  <button class="seg-btn" type="button" data-k="2">2</button>
+                  <button class="seg-btn" type="button" data-k="3">3</button>
                 </div>
               </div>
 
-              <div class="panel-section">
-                <div class="filter-row">
-                  <button class="chip-toggle active" type="button">동일 세션</button>
-                  <button class="chip-toggle active" type="button">1h EMA</button>
-                  <button class="chip-toggle" type="button">SVP 위치</button>
+              <div class="minimal-filters">
+                <div class="mfilter-row hidden" id="pat-sub-group"></div>
+                <div class="mfilter-row" id="pat-open-group">
+                  <span class="mfilter-label">시가</span>
+                  <button class="mfilter-btn active" type="button" data-oz="all">전체</button>
+                  <button class="mfilter-btn" type="button" data-oz="above">VAH 위</button>
+                  <button class="mfilter-btn" type="button" data-oz="inside">VA 안</button>
+                  <button class="mfilter-btn" type="button" data-oz="below">VAL 아래</button>
                 </div>
-                <button id="btn-run-search" class="primary-btn full-btn" type="button">유사 패턴 찾기</button>
-              </div>
-
-              <div class="stat-strip stat-3">
-                <div class="stat-cell">
-                  <span class="stat-label">매칭</span>
-                  <span class="stat-val">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label">상승 확률</span>
-                  <span class="stat-val">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label">평균 변동</span>
-                  <span class="stat-val">—</span>
+                <div class="mfilter-row" id="pat-close-group">
+                  <span class="mfilter-label">종가</span>
+                  <button class="mfilter-btn active" type="button" data-cz="all">전체</button>
+                  <button class="mfilter-btn" type="button" data-cz="above">VAH 위</button>
+                  <button class="mfilter-btn" type="button" data-cz="inside">VA 안</button>
+                  <button class="mfilter-btn" type="button" data-cz="below">VAL 아래</button>
                 </div>
               </div>
 
               <div class="list-wrap">
-                <div class="list-head search-cols">
+                <div class="list-head pat-cols">
                   <span>날짜</span>
-                  <span>세션</span>
-                  <span class="align-r">유사도</span>
-                  <span class="align-r">이후</span>
+                  <span>패턴</span>
+                  <span class="align-c">시가</span>
+                  <span class="align-r">종가</span>
                 </div>
-                <div class="empty-state">검색을 실행하면 과거 유사 구간이 표시됩니다.</div>
+                <div id="search-results" class="result-list">
+                  <div class="empty-state">불러오는 중…</div>
+                </div>
               </div>
             </div>
 
@@ -202,14 +124,7 @@
             <div id="panel-trades" class="panel-view hidden">
               <div class="panel-top">
                 <span class="panel-heading">Trades</span>
-                <div class="panel-top-right">
-                  <div class="seg-group" id="trades-range-group">
-                    <button class="seg-btn active" type="button">All</button>
-                    <button class="seg-btn" type="button">Week</button>
-                    <button class="seg-btn" type="button">Month</button>
-                  </div>
-                  <button id="btn-new-trade" class="primary-btn" type="button">+ 기록</button>
-                </div>
+                <button id="btn-new-trade" class="primary-btn" type="button">+ 기록</button>
               </div>
 
               <div class="stat-strip stat-4">
@@ -286,42 +201,18 @@
               </div>
             </div>
 
-            <!-- 인간지표 Panel Shell -->
-            <div id="panel-human" class="panel-view hidden">
+            <!-- News Panel (Level 3 High Impact Today & Upcoming) -->
+            <div id="panel-news" class="panel-view hidden">
               <div class="panel-top">
-                <span class="panel-heading">인간지표</span>
-                <div class="seg-group">
-                  <button class="seg-btn active" type="button">Live</button>
-                  <button class="seg-btn" type="button">Day</button>
-                  <button class="seg-btn" type="button">Week</button>
-                </div>
+                <span class="panel-heading">News</span>
               </div>
 
-              <div class="stat-strip stat-3">
-                <div class="stat-cell">
-                  <span class="stat-label">심리 지수</span>
-                  <span class="stat-val">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label">롱 비율</span>
-                  <span class="stat-val">—</span>
-                </div>
-                <div class="stat-cell">
-                  <span class="stat-label">숏 비율</span>
-                  <span class="stat-val">—</span>
-                </div>
-              </div>
-
-              <div class="list-wrap">
-                <div class="list-head dash-cols">
-                  <span>항목</span>
-                  <span class="align-r">상태</span>
-                </div>
-                <div class="empty-state">표시할 인간지표 데이터가 없습니다.</div>
+              <div id="news-list" class="news-list">
+                <div class="empty-state">뉴스 일정을 불러오는 중…</div>
               </div>
             </div>
 
-            <!-- Option Panel Shell -->
+            <!-- Option Panel -->
             <div id="panel-option" class="panel-view hidden">
               <div class="panel-top">
                 <span class="panel-heading">Option</span>
@@ -329,51 +220,13 @@
 
               <div class="option-list">
                 <div class="option-row">
-                  <span class="option-label">시간대</span>
-                  <select id="opt-timezone" class="field-input opt-select">
-                    <option value="Asia/Seoul" selected>KST (UTC+9)</option>
-                    <option value="America/New_York">NYC (ET)</option>
-                    <option value="UTC">UTC</option>
-                  </select>
-                </div>
-                <div class="option-row">
-                  <span class="option-label">SVP 로우 사이즈</span>
-                  <span class="option-val mono">100</span>
-                </div>
-                <div class="option-row">
-                  <span class="option-label">1h EMA 기간</span>
-                  <span class="option-val mono">20</span>
-                </div>
-                <div class="option-row">
-                  <span class="option-label">차트 뷰</span>
-                  <button id="opt-reset-view" class="ghost-btn" type="button">초기화</button>
+                  <span class="option-label">최신 데이터</span>
+                  <span id="opt-last-date" class="option-val mono">—</span>
                 </div>
               </div>
             </div>
           </div>
         </section>
-
-        <!-- Bottom-Right Floating Chat Widget -->
-        <div class="chat-widget">
-          <div id="chat-popup" class="chat-popup" aria-hidden="true">
-            <div class="chat-popup-header">
-              <span class="panel-heading">Chat</span>
-            </div>
-            <div id="chat-messages" class="chat-messages">
-              <div class="empty-state">대화를 시작해보세요.</div>
-            </div>
-            <form id="chat-form" class="chat-input-row" novalidate>
-              <input id="chat-input" class="field-input chat-field" type="text" placeholder="메시지 입력…" />
-              <button class="primary-btn" type="submit">전송</button>
-            </form>
-          </div>
-
-          <button id="chat-fab" class="chat-fab" type="button" title="Chat" aria-label="Chat">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 12a8 8 0 0 1-8 8H6l-3 2 1-4a8 8 0 1 1 17-6z" />
-            </svg>
-          </button>
-        </div>
       </main>
     </div>
 
@@ -409,6 +262,14 @@
     </div>
   </div>
 
-  <script src="/app.js?v=16"></script>
+  <!-- Chart Right-Click Context Menu -->
+  <div id="chart-context-menu" class="context-menu hidden" role="menu">
+    <button id="ctx-reset-chart" class="context-menu-item" type="button" role="menuitem">
+      <span>차트 재설정</span>
+      <span class="context-shortcut">Alt+R</span>
+    </button>
+  </div>
+
+  <script src="/app.js?v=37"></script>
 </body>
 </html>

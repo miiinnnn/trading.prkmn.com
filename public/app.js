@@ -4,30 +4,37 @@
   const COLORS = {
     bg: "#0f0f0f",
     bull: "#f7f7f7",
+    bullBorder: "#f7f7f7",
+    bullWick: "#f7f7f7",
     bear: "#8396b1",
+    bearBorder: "#8396b1",
+    bearWick: "#8396b1",
     ema: "#089981",
-    border: "#1e1e1e",
-    text: "#9aa0a6",
-    crosshair: "#4a4e57",
+    border: "#242424",
+    text: "#b2b5be",
+    crosshair: "#9698a1",
+    crosshairLabel: "#262626",
     dayBreak: "rgba(200, 204, 212, 0.24)",
-    svpPoc: "#da1c5d",
-    svpVaLine: "rgba(255, 255, 255, 0.50)",
+    svpPoc: "#e91e63",
+    svpVaLine: "#dbdbdb",
     svpVaUp: "rgba(38, 198, 218, 0.40)",
-    svpVaDown: "rgba(206, 56, 107, 0.40)",
+    svpVaDown: "rgba(236, 64, 122, 0.40)",
     svpUp: "rgba(38, 198, 218, 0.20)",
-    svpDown: "rgba(206, 56, 107, 0.20)",
+    svpDown: "rgba(236, 64, 122, 0.20)",
     sessAsia: "rgba(41, 98, 255, 0.15)",
     sessLondon: "rgba(242, 54, 69, 0.15)",
     sessNyAm: "rgba(8, 153, 129, 0.15)",
-    sessNyPm: "rgba(156, 39, 176, 0.15)",
+    sessNyPm: "rgba(103, 58, 183, 0.15)",
+    patLine: "#dbdbdb",
+    patRing: "#f7f7f7",
   };
 
   // Killzone / Session Boxes in America/New_York (ET) minutes from midnight
   const SESSION_DEFS = [
-    { id: "asia", startMin: 20 * 60, endMin: 24 * 60, color: COLORS.sessAsia },        // 20:00 - 00:00 ET
-    { id: "london", startMin: 2 * 60, endMin: 5 * 60, color: COLORS.sessLondon },     // 02:00 - 05:00 ET
-    { id: "ny_am", startMin: 9 * 60 + 30, endMin: 11 * 60, color: COLORS.sessNyAm },  // 09:30 - 11:00 ET
-    { id: "ny_pm", startMin: 13 * 60, endMin: 16 * 60 + 30, color: COLORS.sessNyPm }, // 13:00 - 16:30 ET
+    { id: "asia", startMin: 20 * 60, endMin: 24 * 60, colorKey: "sessAsia" },        // 20:00 - 00:00 ET
+    { id: "london", startMin: 2 * 60, endMin: 5 * 60, colorKey: "sessLondon" },     // 02:00 - 05:00 ET
+    { id: "ny_am", startMin: 9 * 60 + 30, endMin: 11 * 60, colorKey: "sessNyAm" },  // 09:30 - 11:00 ET
+    { id: "ny_pm", startMin: 13 * 60, endMin: 16 * 60 + 30, colorKey: "sessNyPm" }, // 13:00 - 16:30 ET
   ];
 
   const SVP_ROWS = 100;
@@ -40,7 +47,8 @@
   const state = {
     tz: "Asia/Seoul",
     manifest: null,
-    nextChunkIdx: -1, // index of next older chunk to load
+    loadedStartChunk: -1,
+    loadedEndChunk: -1,
     adjCandles: [],
     adjEmas: [],
     candles: [],
@@ -147,10 +155,10 @@
   const candleSeries = chart.addCandlestickSeries({
     upColor: COLORS.bull,
     downColor: COLORS.bear,
-    borderUpColor: COLORS.bull,
-    borderDownColor: COLORS.bear,
-    wickUpColor: COLORS.bull,
-    wickDownColor: COLORS.bear,
+    borderUpColor: COLORS.bullBorder,
+    borderDownColor: COLORS.bearBorder,
+    wickUpColor: COLORS.bullWick,
+    wickDownColor: COLORS.bearWick,
     priceLineVisible: false,
     lastValueVisible: true,
     priceFormat: {
@@ -289,7 +297,7 @@
           active = {
             id: def.id,
             dayKey,
-            color: def.color,
+            colorKey: def.colorKey,
             startIdx: i,
             endIdx: i,
             high: c.high,
@@ -341,7 +349,7 @@
                   const w = Math.max(1, x1 - x0);
                   const h = Math.max(1, y1 - y0);
 
-                  ctx.fillStyle = box.color;
+                  ctx.fillStyle = COLORS[box.colorKey];
                   ctx.fillRect(x0, y0, w, h);
                 }
                 ctx.restore();
@@ -716,7 +724,159 @@
     }
   }
 
-  // Attach in back-to-front order: Session Boxes -> Day Separator -> Session Volume Profile
+  // 4. Previous-Day VAH/POC/VAL Extension Lines + Touch Sequence Markers (1, 2, 3)
+  class VaPatternHighlightPrimitive {
+    constructor() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+      this._candles = [];
+      this._day = null;
+    }
+
+    attached({ chart: c, series: s, requestUpdate }) {
+      this._chart = c;
+      this._series = s;
+      this._requestUpdate = requestUpdate;
+    }
+
+    detached() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+    }
+
+    setCandles(candles) {
+      this._candles = candles;
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    setDay(dayRecord) {
+      this._day = dayRecord;
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    paneViews() {
+      const self = this;
+      return [
+        {
+          zOrder: () => "top",
+          renderer: () => ({
+            draw(target) {
+              if (!self._day || !self._chart || !self._series || self._candles.length < 2) {
+                return;
+              }
+              const rec = self._day;
+              const timeScale = self._chart.timeScale();
+              const logicalRange = timeScale.getVisibleLogicalRange();
+              if (!logicalRange) return;
+
+              const idxToCssX = buildIndexToCssX(timeScale, logicalRange, self._candles);
+              if (!idxToCssX) return;
+
+              // Find target day session bar range & touch bar indices
+              let sessStartIdx = -1;
+              let sessEndIdx = -1;
+              const touchIndices = new Map();
+              for (let i = 0; i < self._candles.length; i++) {
+                const t = self._candles[i].time;
+                const dk = getTradingDayKey(t);
+                if (dk === rec.date) {
+                  if (sessStartIdx < 0) sessStartIdx = i;
+                  sessEndIdx = i;
+                }
+                for (let j = 0; j < rec.touches.length; j++) {
+                  if (t === rec.touches[j].ts) {
+                    touchIndices.set(j, i);
+                  }
+                }
+              }
+              if (sessStartIdx < 0) return;
+
+              // Apply B-ADJ offset if viewing RAW prices
+              let adjOff = 0;
+              if (!state.useAdj && state.manifest && state.manifest.adj_segments) {
+                const segs = state.manifest.adj_segments;
+                const refTs = self._candles[sessStartIdx].time;
+                adjOff = segs[0].offset;
+                for (let k = 1; k < segs.length; k++) {
+                  if (segs[k].start <= refTs) adjOff = segs[k].offset;
+                  else break;
+                }
+              }
+
+              const levels = [
+                { name: "VAH", px: rec.vah - adjOff, color: COLORS.patLine },
+                { name: "POC", px: rec.poc - adjOff, color: COLORS.svpPoc },
+                { name: "VAL", px: rec.val - adjOff, color: COLORS.patLine },
+              ];
+
+              target.useBitmapCoordinateSpace((scope) => {
+                const ctx = scope.context;
+                const hRatio = scope.horizontalPixelRatio;
+                const vRatio = scope.verticalPixelRatio;
+                const viewW = scope.bitmapSize.width;
+
+                const x0 = Math.max(0, idxToCssX(sessStartIdx - 0.5) * hRatio);
+                const x1 = Math.min(viewW, idxToCssX(sessEndIdx + 0.5) * hRatio);
+                if (x1 <= x0) return;
+
+                ctx.save();
+
+                // 1. Extended previous-day VAH, POC, VAL dashed lines across the session
+                ctx.lineWidth = 1;
+                ctx.setLineDash([4 * hRatio, 4 * hRatio]);
+                for (const lv of levels) {
+                  const yCss = self._series.priceToCoordinate(lv.px);
+                  if (yCss === null) continue;
+                  const y = Math.round(yCss * vRatio) + 0.5;
+                  ctx.strokeStyle = lv.color;
+                  ctx.beginPath();
+                  ctx.moveTo(x0, y);
+                  ctx.lineTo(x1, y);
+                  ctx.stroke();
+                }
+                ctx.setLineDash([]);
+
+                // 2. Numbered touch sequence markers (1, 2, 3)
+                const r = 7.5 * hRatio;
+                ctx.font = `600 ${Math.round(9.5 * vRatio)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+
+                for (let j = 0; j < rec.touches.length; j++) {
+                  const barIdx = touchIndices.get(j);
+                  if (barIdx === undefined) continue;
+                  const tInfo = rec.touches[j];
+                  const yCss = self._series.priceToCoordinate(tInfo.px - adjOff);
+                  if (yCss === null) continue;
+
+                  const cx = idxToCssX(barIdx) * hRatio;
+                  const cy = yCss * vRatio;
+                  const ringColor = tInfo.lvl === "POC" ? COLORS.svpPoc : COLORS.patRing;
+
+                  ctx.fillStyle = COLORS.bg;
+                  ctx.strokeStyle = ringColor;
+                  ctx.lineWidth = 1.5 * hRatio;
+                  ctx.beginPath();
+                  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+                  ctx.fill();
+                  ctx.stroke();
+
+                  ctx.fillStyle = ringColor;
+                  ctx.fillText(String(j + 1), cx, cy + 0.5 * vRatio);
+                }
+
+                ctx.restore();
+              });
+            },
+          }),
+        },
+      ];
+    }
+  }
+
+  // Attach in back-to-front order: Session Boxes -> Day Separator -> Session Volume Profile -> VA Pattern Highlight
   const sessionBoxes = new SessionBoxPrimitive();
   candleSeries.attachPrimitive(sessionBoxes);
 
@@ -725,6 +885,9 @@
 
   const svpPrimitive = new SessionVolumeProfilePrimitive();
   candleSeries.attachPrimitive(svpPrimitive);
+
+  const patternHighlight = new VaPatternHighlightPrimitive();
+  candleSeries.attachPrimitive(patternHighlight);
 
   const resizeObserver = new ResizeObserver((entries) => {
     for (const entry of entries) {
@@ -768,7 +931,11 @@
 
   async function fetchChunk(chunkIdx) {
     const info = state.manifest.chunks[chunkIdx];
-    const res = await fetch(`/data/${info.file}`);
+    const isTail = chunkIdx >= state.manifest.chunks.length - 2;
+    const url = isTail
+      ? `/data/${info.file}?v=${state.manifest.end_time}`
+      : `/data/${info.file}`;
+    const res = await fetch(url, isTail ? { cache: "no-store" } : undefined);
     if (!res.ok) throw new Error(`HTTP ${res.status} for ${info.file}`);
     const buf = await res.arrayBuffer();
     return decodeChunk(buf);
@@ -823,6 +990,7 @@
     sessionBoxes.setCandles(state.candles);
     daySeparator.setCandles(state.candles);
     svpPrimitive.setCandles(state.candles);
+    patternHighlight.setCandles(state.candles);
   }
 
   // Find the last fully completed CME daily session and frame it centered (80% width, 40% height via scaleMargins)
@@ -875,15 +1043,14 @@
     if (state.loading) return;
     setLoading(true);
     try {
-      const res = await fetch("/data/manifest.json");
+      const res = await fetch(`/data/manifest.json?t=${Date.now()}`, { cache: "no-store" });
       if (!res.ok) throw new Error(`HTTP ${res.status} for manifest.json`);
       state.manifest = await res.json();
 
-      let idx = state.manifest.chunks.length - 1;
-      if (idx < 0) return;
+      const lastChunk = state.manifest.chunks.length - 1;
+      if (lastChunk < 0) return;
 
-      // Ensure at least ~5,000 bars (~3.5+ full sessions) are loaded initially
-      // (the trailing remainder chunk can be small, e.g. 183 bars)
+      let idx = lastChunk;
       let allCandles = [];
       let allEmas = [];
       while (idx >= 0 && allCandles.length < 5000) {
@@ -893,12 +1060,14 @@
         idx -= 1;
       }
 
-      state.nextChunkIdx = idx;
+      state.loadedStartChunk = idx + 1;
+      state.loadedEndChunk = lastChunk;
       state.adjCandles = allCandles;
       state.adjEmas = allEmas;
 
       renderAllSeries();
       focusLastCompletedSession();
+      updateLastDateLabel();
     } catch (err) {
       console.error("Failed to load initial chart data:", err);
     } finally {
@@ -907,12 +1076,13 @@
   }
 
   async function loadMoreLeft() {
-    if (state.loading || state.nextChunkIdx < 0) return;
+    if (state.loading || state.loadedStartChunk <= 0) return;
     setLoading(true);
     try {
       const logicalRange = chart.timeScale().getVisibleLogicalRange();
-      const { candles, emas } = await fetchChunk(state.nextChunkIdx);
-      state.nextChunkIdx -= 1;
+      const targetChunk = state.loadedStartChunk - 1;
+      const { candles, emas } = await fetchChunk(targetChunk);
+      state.loadedStartChunk = targetChunk;
 
       if (candles.length === 0) return;
 
@@ -933,6 +1103,111 @@
     } finally {
       setLoading(false);
     }
+  }
+
+  async function loadMoreRight() {
+    if (
+      state.loading ||
+      !state.manifest ||
+      state.loadedEndChunk >= state.manifest.chunks.length - 1
+    ) {
+      return;
+    }
+    setLoading(true);
+    try {
+      const logicalRange = chart.timeScale().getVisibleLogicalRange();
+      const targetChunk = state.loadedEndChunk + 1;
+      const { candles, emas } = await fetchChunk(targetChunk);
+      state.loadedEndChunk = targetChunk;
+
+      if (candles.length === 0) return;
+
+      state.adjCandles = state.adjCandles.concat(candles);
+      state.adjEmas = state.adjEmas.concat(emas);
+
+      renderAllSeries();
+
+      if (logicalRange) {
+        chart.timeScale().setVisibleLogicalRange(logicalRange);
+      }
+    } catch (err) {
+      console.error("Failed to load newer chunk:", err);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // Jump to any historical trading day (loads only needed 1-2 chunks, frames 1 or 2 days)
+  async function jumpToTradingDay(dateStr, chunkHint, showNextDay = true) {
+    if (!state.manifest) return;
+    const totalChunks = state.manifest.chunks.length;
+    const c0 = Math.max(0, Math.min(totalChunks - 1, chunkHint));
+    const c1 = Math.min(totalChunks - 1, c0 + 1);
+
+    const alreadyLoaded = c0 >= state.loadedStartChunk && c1 <= state.loadedEndChunk;
+    if (!alreadyLoaded) {
+      setLoading(true);
+      try {
+        let allCandles = [];
+        let allEmas = [];
+        for (let ci = c0; ci <= c1; ci++) {
+          const { candles, emas } = await fetchChunk(ci);
+          allCandles = allCandles.concat(candles);
+          allEmas = allEmas.concat(emas);
+        }
+        state.loadedStartChunk = c0;
+        state.loadedEndChunk = c1;
+        state.adjCandles = allCandles;
+        state.adjEmas = allEmas;
+        renderAllSeries();
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    const candles = state.candles;
+    let tStart = -1;
+    let tEnd = -1;
+    let nextDayKey = null;
+    let nEnd = -1;
+
+    for (let i = 0; i < candles.length; i++) {
+      const dk = getTradingDayKey(candles[i].time);
+      if (dk === dateStr) {
+        if (tStart < 0) tStart = i;
+        tEnd = i;
+      } else if (tEnd >= 0 && showNextDay) {
+        if (nextDayKey === null) nextDayKey = dk;
+        if (dk === nextDayKey) nEnd = i;
+        else break;
+      }
+    }
+
+    if (tStart < 0) return;
+    const endIdx = showNextDay && nEnd > tEnd ? nEnd : tEnd;
+    const len = endIdx - tStart + 1;
+
+    // Account for left slide-over drawer so the framed chart centers cleanly in the unobstructed right area
+    const priceAxisW = 68;
+    const plotW = Math.max(300, elChart.clientWidth - priceAxisW);
+    const drawerOpen = sideDrawer && sideDrawer.classList.contains("open");
+    const drawerW = drawerOpen ? sideDrawer.offsetWidth : 0;
+    const visibleW = Math.max(160, plotW - drawerW);
+
+    const targetPx = visibleW * 0.84;
+    const barPx = targetPx / len;
+    const sideMarginPx = visibleW * 0.08;
+    const padLeft = (drawerW + sideMarginPx) / barPx;
+    const padRight = sideMarginPx / barPx;
+
+    chart.priceScale("right").applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.20, bottom: 0.20 },
+    });
+    chart.timeScale().setVisibleLogicalRange({
+      from: tStart - padLeft,
+      to: endIdx + padRight,
+    });
   }
 
   // Bottom bar toggles: EMA, SVP, Session, B-ADJ
@@ -967,8 +1242,14 @@
 
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     if (!range || state.loading || state.candles.length === 0) return;
-    if (range.from < LOAD_THRESHOLD && state.nextChunkIdx >= 0) {
+    if (range.from < LOAD_THRESHOLD && state.loadedStartChunk > 0) {
       loadMoreLeft();
+    } else if (
+      state.manifest &&
+      range.to > state.candles.length - LOAD_THRESHOLD &&
+      state.loadedEndChunk < state.manifest.chunks.length - 1
+    ) {
+      loadMoreRight();
     }
   });
 
@@ -1033,33 +1314,131 @@
     });
   }
 
-  // Left sidebar & slide-over drawer (Chart / Dashboard / Search / Trades / 인간지표 / Option)
+  // Left sidebar & slide-over drawer (Chart / Search / Trades / News / Option)
   const navChart = document.getElementById("nav-chart");
   const navButtons = {
-    dashboard: document.getElementById("nav-dashboard"),
     search: document.getElementById("nav-search"),
     trades: document.getElementById("nav-trades"),
-    human: document.getElementById("nav-human"),
+    news: document.getElementById("nav-news"),
     option: document.getElementById("nav-option"),
   };
   const panelViews = {
-    dashboard: document.getElementById("panel-dashboard"),
     search: document.getElementById("panel-search"),
     trades: document.getElementById("panel-trades"),
-    human: document.getElementById("panel-human"),
+    news: document.getElementById("panel-news"),
     option: document.getElementById("panel-option"),
   };
-  const WIDE_PANELS = new Set(["dashboard", "trades"]);
-  const navReset = document.getElementById("nav-reset");
+  const WIDE_PANELS = new Set(["trades"]);
   const sideDrawer = document.getElementById("side-drawer");
 
-  let activePanel = null; // null | "dashboard" | "search" | "trades" | "human" | "option"
+  let activePanel = null; // null | "search" | "trades" | "news" | "option"
+
+  // Option panel: latest data timestamp
+  const elOptLastDate = document.getElementById("opt-last-date");
+
+  function updateLastDateLabel() {
+    if (!elOptLastDate) return;
+    if (state.adjCandles.length > 0) {
+      elOptLastDate.textContent = formatCrosshairTime(
+        state.adjCandles[state.adjCandles.length - 1].time
+      );
+    } else if (state.manifest && state.manifest.end_time) {
+      elOptLastDate.textContent = formatCrosshairTime(state.manifest.end_time);
+    }
+  }
+
+  // Auto-poll Databento every 60 seconds and append new 1m bars seamlessly
+  let autoPollTimer = null;
+  let autoPollDisabled = false;
+  let pollingNow = false;
+
+  async function pollLatestBars() {
+    if (autoPollDisabled || pollingNow || state.loading || !state.manifest) return;
+    // Pause polling while browser tab is hidden to avoid unnecessary API usage
+    if (document.hidden) return;
+    // Only poll when viewing the latest loaded tail chunk
+    if (state.loadedEndChunk < state.manifest.chunks.length - 1) return;
+    if (state.adjCandles.length === 0) return;
+
+    pollingNow = true;
+    try {
+      const lastBar = state.adjCandles[state.adjCandles.length - 1];
+      const res = await fetch(`/api/poll?since=${lastBar.time}`, { cache: "no-store" });
+      if (res.status === 404 || res.status === 405) {
+        // Static-only host without /api/poll: stop polling silently
+        autoPollDisabled = true;
+        if (autoPollTimer) clearInterval(autoPollTimer);
+        return;
+      }
+      if (!res.ok) return;
+      const data = await res.json();
+      if (!data.ok || !Array.isArray(data.bars) || data.bars.length === 0) return;
+
+      // Smoothly extend 1h 20 EMA from previous EMA value
+      const alpha1m = 2 / (20 * 60 + 1);
+      let prevEma =
+        state.adjEmas.length > 0
+          ? state.adjEmas[state.adjEmas.length - 1].value
+          : lastBar.close;
+
+      let appended = false;
+      for (const b of data.bars) {
+        if (b.t <= state.adjCandles[state.adjCandles.length - 1].time) continue;
+        const candle = {
+          time: b.t,
+          open: b.o,
+          high: b.h,
+          low: b.l,
+          close: b.c,
+          volume: b.v,
+        };
+        prevEma = Math.round((alpha1m * b.c + (1 - alpha1m) * prevEma) * 100) / 100;
+        const emaPt = { time: b.t, value: prevEma };
+
+        state.adjCandles.push(candle);
+        state.adjEmas.push(emaPt);
+        // Latest contract has B-ADJ offset = 0, so adj and raw are identical
+        if (state.candles !== state.adjCandles) {
+          state.candles.push(candle);
+          state.emas.push(emaPt);
+        }
+
+        candleSeries.update(candle);
+        emaSeries.update(emaPt);
+        appended = true;
+      }
+
+      if (appended) {
+        sessionBoxes.setCandles(state.candles);
+        daySeparator.setCandles(state.candles);
+        svpPrimitive.setCandles(state.candles);
+        patternHighlight.setCandles(state.candles);
+        updateLastDateLabel();
+      }
+    } catch (_) {
+      // Ignore transient network errors; retry on next 60s tick
+    } finally {
+      pollingNow = false;
+    }
+  }
+
+  // Trigger initial poll shortly after boot, then every 60s while tab is visible
+  setTimeout(() => {
+    pollLatestBars();
+    autoPollTimer = setInterval(pollLatestBars, 60_000);
+  }, 2500);
+
+  // Immediately catch up missed bars when returning to the tab
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) pollLatestBars();
+  });
 
   function setDrawerState(panelId) {
     activePanel = panelId;
     const isOpen = panelId !== null;
     if (sideDrawer) {
       if (isOpen) {
+        sideDrawer.classList.toggle("medium", panelId === "search");
         sideDrawer.classList.toggle("wide", WIDE_PANELS.has(panelId));
       }
       sideDrawer.classList.toggle("open", isOpen);
@@ -1072,6 +1451,11 @@
     for (const [id, btn] of Object.entries(navButtons)) {
       if (btn) btn.classList.toggle("active", panelId === id);
     }
+    if (panelId === "search") {
+      ensurePatternData();
+    } else if (panelId === "news") {
+      ensureNewsData();
+    }
   }
 
   function togglePanel(panelId) {
@@ -1083,48 +1467,7 @@
     if (btn) btn.addEventListener("click", () => togglePanel(id));
   }
 
-  // Option panel: timezone & reset view bindings
-  const optTimezone = document.getElementById("opt-timezone");
-  if (optTimezone) {
-    optTimezone.addEventListener("change", () => {
-      state.tz = optTimezone.value;
-      chart.applyOptions({
-        localization: { timeFormatter: (t) => formatCrosshairTime(t) },
-        timeScale: { tickMarkFormatter: (t, type) => formatTickMark(t, type) },
-      });
-    });
-  }
-  const optResetView = document.getElementById("opt-reset-view");
-  if (optResetView) {
-    optResetView.addEventListener("click", () => focusLastCompletedSession());
-  }
-
-  // Bottom-right floating chat widget
-  const chatFab = document.getElementById("chat-fab");
-  const chatPopup = document.getElementById("chat-popup");
-  const chatForm = document.getElementById("chat-form");
-  const chatInput = document.getElementById("chat-input");
-  let chatOpen = false;
-
-  function setChatOpen(open) {
-    chatOpen = open;
-    if (chatPopup) {
-      chatPopup.classList.toggle("open", open);
-      chatPopup.setAttribute("aria-hidden", open ? "false" : "true");
-    }
-    if (chatFab) chatFab.classList.toggle("active", open);
-    if (open && chatInput) chatInput.focus();
-  }
-
-  if (chatFab) chatFab.addEventListener("click", () => setChatOpen(!chatOpen));
-  if (chatForm && chatInput) {
-    chatForm.addEventListener("submit", (e) => {
-      e.preventDefault();
-      chatInput.value = "";
-    });
-  }
-
-  // Shell interactions inside Search & Trades panels
+  // Shell interactions inside Trades panel
   document.querySelectorAll(".seg-group").forEach((group) => {
     group.addEventListener("click", (e) => {
       const btn = e.target.closest(".seg-btn");
@@ -1133,9 +1476,520 @@
     });
   });
 
-  document.querySelectorAll(".chip-toggle").forEach((chip) => {
-    chip.addEventListener("click", () => chip.classList.toggle("active"));
-  });
+  // =========================================================================
+  // News Panel (Level 3 High Impact Today & Upcoming Economic Calendar)
+  // =========================================================================
+  const newsState = {
+    events: null,
+    ccy: "all", // "all" | "USD"
+    loadedAt: 0,
+  };
+
+  const elNewsList = document.getElementById("news-list");
+  const elNewsCcyGroup = document.getElementById("news-ccy-group");
+  const KST_DAY_NAMES = ["일", "월", "화", "수", "목", "금", "토"];
+
+  function getKstDateKey(unixSec) {
+    const p = formatDateParts(unixSec);
+    return `${p.year}-${p.month}-${p.day}`;
+  }
+
+  function formatKstDayHeader(dateKey) {
+    const d = new Date(`${dateKey}T00:00:00+09:00`);
+    const dow = KST_DAY_NAMES[d.getDay()];
+    return `${dateKey.slice(5)} (${dow})`;
+  }
+
+  function formatEta(unixSec, nowSec) {
+    const diff = unixSec - nowSec;
+    if (diff <= 0) return { text: "발표됨", soon: false, passed: true };
+    const mins = Math.floor(diff / 60);
+    if (mins < 60) return { text: `${mins}분 후`, soon: true, passed: false };
+    const hrs = Math.floor(mins / 60);
+    const remM = mins % 60;
+    if (hrs < 24) {
+      return {
+        text: remM > 0 ? `${hrs}시간 ${remM}분 후` : `${hrs}시간 후`,
+        soon: hrs < 2,
+        passed: false,
+      };
+    }
+    const days = Math.floor(hrs / 24);
+    return { text: `${days}일 후`, soon: false, passed: false };
+  }
+
+  function buildNewsItemEl(ev, nowSec) {
+    const p = formatDateParts(ev.ts);
+    const eta = formatEta(ev.ts, nowSec);
+    const el = document.createElement("div");
+    el.className = "news-item" + (eta.passed ? " passed" : "");
+
+    const vals = [];
+    if (ev.forecast) vals.push(`예측 ${ev.forecast}`);
+    if (ev.previous) vals.push(`이전 ${ev.previous}`);
+
+    el.innerHTML = `
+      <div class="news-item-top">
+        <span class="news-time mono">${p.hour}:${p.minute}</span>
+        <span class="news-ccy${ev.country === "USD" ? " usd" : ""}">${ev.country}</span>
+        <span class="news-dots" title="위험도 3레벨"><i></i><i></i><i></i></span>
+        <span class="news-eta${eta.soon ? " soon" : ""}">${eta.text}</span>
+      </div>
+      <div class="news-title">${ev.title}</div>
+      ${vals.length > 0 ? `<div class="news-vals mono">${vals.map((v) => `<span>${v}</span>`).join("")}</div>` : ""}
+    `;
+    return el;
+  }
+
+  function renderNewsList() {
+    if (!elNewsList) return;
+    if (!newsState.events) {
+      elNewsList.innerHTML = '<div class="empty-state">뉴스 일정을 불러오는 중…</div>';
+      return;
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    const todayKey = getKstDateKey(nowSec);
+
+    const filtered = newsState.events.filter((ev) => {
+      if (newsState.ccy !== "all" && ev.country !== newsState.ccy) return false;
+      return true;
+    });
+
+    const todayEvents = [];
+    const upcomingByDay = new Map();
+
+    for (const ev of filtered) {
+      const dk = getKstDateKey(ev.ts);
+      if (dk === todayKey) {
+        todayEvents.push(ev);
+      } else if (dk > todayKey) {
+        if (!upcomingByDay.has(dk)) upcomingByDay.set(dk, []);
+        upcomingByDay.get(dk).push(ev);
+      }
+    }
+
+    const frag = document.createDocumentFragment();
+
+    // Section 1: Today
+    const secToday = document.createElement("div");
+    secToday.className = "news-section";
+    const headToday = document.createElement("div");
+    headToday.className = "news-section-head";
+    headToday.textContent = `금일 · ${formatKstDayHeader(todayKey)}`;
+    secToday.appendChild(headToday);
+
+    if (todayEvents.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "news-empty-inline";
+      empty.textContent = "금일 예정된 3레벨 지표가 없습니다.";
+      secToday.appendChild(empty);
+    } else {
+      for (const ev of todayEvents) {
+        secToday.appendChild(buildNewsItemEl(ev, nowSec));
+      }
+    }
+    frag.appendChild(secToday);
+
+    // Section 2: Upcoming
+    const secUp = document.createElement("div");
+    secUp.className = "news-section";
+    const headUp = document.createElement("div");
+    headUp.className = "news-section-head";
+    headUp.textContent = "예정 뉴스";
+    secUp.appendChild(headUp);
+
+    if (upcomingByDay.size === 0) {
+      const empty = document.createElement("div");
+      empty.className = "news-empty-inline";
+      empty.textContent = "이번 주 남은 예정 3레벨 지표가 없습니다.";
+      secUp.appendChild(empty);
+    } else {
+      for (const [dk, list] of upcomingByDay.entries()) {
+        const dayLbl = document.createElement("div");
+        dayLbl.className = "news-day-label mono";
+        dayLbl.textContent = formatKstDayHeader(dk);
+        secUp.appendChild(dayLbl);
+        for (const ev of list) {
+          secUp.appendChild(buildNewsItemEl(ev, nowSec));
+        }
+      }
+    }
+    frag.appendChild(secUp);
+
+    elNewsList.innerHTML = "";
+    elNewsList.appendChild(frag);
+  }
+
+  async function ensureNewsData(force = false) {
+    const now = Date.now();
+    if (!force && newsState.events !== null && now - newsState.loadedAt < 300_000) {
+      renderNewsList();
+      return;
+    }
+    if (elNewsList && newsState.events === null) {
+      elNewsList.innerHTML = '<div class="empty-state">뉴스 일정을 불러오는 중…</div>';
+    }
+    try {
+      const res = await fetch("/api/news", { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      newsState.events = Array.isArray(data.events) ? data.events : [];
+      newsState.loadedAt = Date.now();
+      renderNewsList();
+    } catch (err) {
+      console.error("Failed to load news:", err);
+      if (elNewsList) {
+        elNewsList.innerHTML = '<div class="empty-state">뉴스 일정을 불러오지 못했습니다.</div>';
+      }
+    }
+  }
+
+  if (elNewsCcyGroup) {
+    elNewsCcyGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-ccy]");
+      if (!btn) return;
+      newsState.ccy = btn.dataset.ccy;
+      renderNewsList();
+    });
+  }
+
+  // =========================================================================
+  // Previous-Day VAH/POC/VAL Touch Pattern Explorer (0 / 1 / 2 / 3 Touches)
+  // =========================================================================
+  const ZONE_LABELS = {
+    above: "VAH 위",
+    inside: "VA 안",
+    below: "VAL 아래",
+  };
+
+  const patState = {
+    allDays: null,
+    filtered: [],
+    k: "all",          // "all" | "0" | "1" | "2" | "3"
+    subPat: "all",     // "all" | specific pattern name
+    openZone: "all",   // "all" | "above" | "inside" | "below"
+    closeZone: "all",  // "all" | "above" | "inside" | "below"
+    visibleCount: 150,
+    selectedIdx: -1,
+  };
+
+  const elPatSubGroup = document.getElementById("pat-sub-group");
+  const elPatStatCnt = document.getElementById("stat-pat-cnt");
+  const elSearchResults = document.getElementById("search-results");
+
+  async function ensurePatternData() {
+    if (patState.allDays !== null) return true;
+    setLoading(true);
+    try {
+      const res = await fetch(`/data/va_patterns.json?t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status} for va_patterns.json`);
+      const data = await res.json();
+      patState.allDays = data.days || [];
+      rebuildSubPatternChips();
+      applyPatternFilters();
+      return true;
+    } catch (err) {
+      console.error("Failed to load VA pattern data:", err);
+      if (elSearchResults) {
+        elSearchResults.innerHTML = '<div class="empty-state">데이터를 불러오지 못했습니다.</div>';
+      }
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function rebuildSubPatternChips() {
+    if (!elPatSubGroup || !patState.allDays) return;
+    if (patState.k === "all") {
+      elPatSubGroup.classList.add("hidden");
+      elPatSubGroup.innerHTML = "";
+      return;
+    }
+
+    const kNum = Number(patState.k);
+    const counts = new Map();
+    for (const d of patState.allDays) {
+      if (d.k !== kNum) continue;
+      counts.set(d.pat, (counts.get(d.pat) || 0) + 1);
+    }
+    const sortedPats = [...counts.entries()]
+      .filter(([, cnt]) => cnt >= 5)
+      .sort((a, b) => b[1] - a[1]);
+
+    const frag = document.createDocumentFragment();
+    const lbl = document.createElement("span");
+    lbl.className = "mfilter-label";
+    lbl.textContent = "패턴";
+    frag.appendChild(lbl);
+
+    const allBtn = document.createElement("button");
+    allBtn.type = "button";
+    allBtn.className = "mfilter-btn" + (patState.subPat === "all" ? " active" : "");
+    allBtn.dataset.pat = "all";
+    allBtn.textContent = "전체";
+    frag.appendChild(allBtn);
+
+    for (const [patName] of sortedPats) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "mfilter-btn" + (patState.subPat === patName ? " active" : "");
+      btn.dataset.pat = patName;
+      btn.textContent = patName;
+      frag.appendChild(btn);
+    }
+
+    elPatSubGroup.innerHTML = "";
+    elPatSubGroup.appendChild(frag);
+    elPatSubGroup.classList.remove("hidden");
+  }
+
+  function applyPatternFilters() {
+    if (!patState.allDays) return;
+    const list = patState.allDays.filter((d) => {
+      if (patState.k !== "all" && d.k !== Number(patState.k)) return false;
+      if (patState.subPat !== "all" && d.pat !== patState.subPat) return false;
+      if (patState.openZone !== "all" && d.openZone !== patState.openZone) return false;
+      if (patState.closeZone !== "all" && d.closeZone !== patState.closeZone) return false;
+      return true;
+    });
+    patState.filtered = list;
+    patState.visibleCount = 150;
+    patState.selectedIdx = -1;
+    renderPatternList();
+  }
+
+  function renderPatternList() {
+    const list = patState.filtered;
+    if (!elSearchResults) return;
+
+    if (elPatStatCnt) elPatStatCnt.textContent = list.length.toLocaleString();
+
+    if (list.length === 0) {
+      elSearchResults.innerHTML = '<div class="empty-state">조건에 맞는 날짜가 없습니다.</div>';
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    const limit = Math.min(list.length, patState.visibleCount);
+
+    for (let i = 0; i < limit; i++) {
+      const d = list[i];
+      const row = document.createElement("div");
+      row.className = "pat-row" + (patState.selectedIdx === i ? " selected" : "");
+      row.dataset.idx = String(i);
+
+      const ozLabel = ZONE_LABELS[d.openZone] || d.openZone;
+      const czLabel = ZONE_LABELS[d.closeZone] || d.closeZone;
+
+      row.innerHTML = `
+        <span class="mono">${d.date.slice(2)}</span>
+        <span class="pat-name" title="${d.pat}">${d.pat}</span>
+        <span class="res-sub align-c">${ozLabel}</span>
+        <span class="res-sub align-r">${czLabel}</span>
+      `;
+      frag.appendChild(row);
+    }
+
+    if (limit < list.length) {
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "load-more-btn";
+      moreBtn.textContent = `더 보기 (${limit} / ${list.length.toLocaleString()})`;
+      moreBtn.addEventListener("click", () => {
+        patState.visibleCount += 200;
+        renderPatternList();
+      });
+      frag.appendChild(moreBtn);
+    }
+
+    elSearchResults.innerHTML = "";
+    elSearchResults.appendChild(frag);
+  }
+
+  // Jump chart to previous day + selected pattern day, framed right of the side drawer
+  async function selectPatternDay(idx) {
+    if (idx < 0 || idx >= patState.filtered.length || !state.manifest) return;
+    const rec = patState.filtered[idx];
+    patState.selectedIdx = idx;
+
+    if (elSearchResults) {
+      let selectedEl = null;
+      elSearchResults.querySelectorAll(".pat-row").forEach((r) => {
+        const isMatch = Number(r.dataset.idx) === idx;
+        r.classList.toggle("selected", isMatch);
+        if (isMatch) selectedEl = r;
+      });
+      if (selectedEl) {
+        selectedEl.scrollIntoView({ block: "nearest" });
+      }
+    }
+
+    const totalChunks = state.manifest.chunks.length;
+    const c0 = Math.max(0, Math.min(rec.prevChunk, rec.chunk));
+    const c1 = Math.min(totalChunks - 1, Math.max(rec.prevChunk, rec.chunk));
+
+    const alreadyLoaded = c0 >= state.loadedStartChunk && c1 <= state.loadedEndChunk;
+    if (!alreadyLoaded) {
+      setLoading(true);
+      try {
+        let allCandles = [];
+        let allEmas = [];
+        for (let ci = c0; ci <= c1; ci++) {
+          const { candles, emas } = await fetchChunk(ci);
+          allCandles = allCandles.concat(candles);
+          allEmas = allEmas.concat(emas);
+        }
+        state.loadedStartChunk = c0;
+        state.loadedEndChunk = c1;
+        state.adjCandles = allCandles;
+        state.adjEmas = allEmas;
+        renderAllSeries();
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    patternHighlight.setDay(rec);
+
+    const candles = state.candles;
+    let pStart = -1;
+    let cEnd = -1;
+    for (let i = 0; i < candles.length; i++) {
+      const dk = getTradingDayKey(candles[i].time);
+      if (dk === rec.prevDate && pStart < 0) pStart = i;
+      if (dk === rec.date) cEnd = i;
+    }
+    if (pStart < 0 || cEnd < 0) return;
+
+    const len = cEnd - pStart + 1;
+    const priceAxisW = 68;
+    const plotW = Math.max(300, elChart.clientWidth - priceAxisW);
+    const drawerOpen = sideDrawer && sideDrawer.classList.contains("open");
+    const drawerW = drawerOpen ? sideDrawer.offsetWidth : 0;
+    const visibleW = Math.max(160, plotW - drawerW);
+
+    const targetPx = visibleW * 0.86;
+    const barPx = targetPx / len;
+    const sideMarginPx = visibleW * 0.07;
+    const padLeft = (drawerW + sideMarginPx) / barPx;
+    const padRight = sideMarginPx / barPx;
+
+    chart.priceScale("right").applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.20, bottom: 0.20 },
+    });
+    chart.timeScale().setVisibleLogicalRange({
+      from: pStart - padLeft,
+      to: cEnd + padRight,
+    });
+  }
+
+  // Bind touch count (All / 0 / 1 / 2 / 3), sub-pattern, close zone, and row click
+  const elPatKGroup = document.getElementById("pat-k-group");
+  if (elPatKGroup) {
+    elPatKGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-k]");
+      if (!btn) return;
+      patState.k = btn.dataset.k;
+      patState.subPat = "all";
+      rebuildSubPatternChips();
+      applyPatternFilters();
+    });
+  }
+
+  if (elPatSubGroup) {
+    elPatSubGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-pat]");
+      if (!btn) return;
+      elPatSubGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      patState.subPat = btn.dataset.pat;
+      applyPatternFilters();
+    });
+  }
+
+  const elPatOpenGroup = document.getElementById("pat-open-group");
+  if (elPatOpenGroup) {
+    elPatOpenGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-oz]");
+      if (!btn) return;
+      elPatOpenGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      patState.openZone = btn.dataset.oz;
+      applyPatternFilters();
+    });
+  }
+
+  const elPatCloseGroup = document.getElementById("pat-close-group");
+  if (elPatCloseGroup) {
+    elPatCloseGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-cz]");
+      if (!btn) return;
+      elPatCloseGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      patState.closeZone = btn.dataset.cz;
+      applyPatternFilters();
+    });
+  }
+
+  if (elSearchResults) {
+    elSearchResults.addEventListener("click", (e) => {
+      const row = e.target.closest(".pat-row");
+      if (!row) return;
+      selectPatternDay(Number(row.dataset.idx));
+    });
+  }
+
+  // Full chart reset: clear Search overlay lines/markers + return to latest completed session (like refresh)
+  async function resetChartView() {
+    patternHighlight.setDay(null);
+    patState.selectedIdx = -1;
+    if (elSearchResults) {
+      elSearchResults.querySelectorAll(".pat-row").forEach((r) => r.classList.remove("selected"));
+    }
+
+    if (
+      state.manifest &&
+      state.loadedEndChunk < state.manifest.chunks.length - 1
+    ) {
+      await loadInitial();
+    } else {
+      focusLastCompletedSession();
+    }
+  }
+
+  // Right-click context menu on chart
+  const elCtxMenu = document.getElementById("chart-context-menu");
+  const elCtxReset = document.getElementById("ctx-reset-chart");
+
+  function hideContextMenu() {
+    if (elCtxMenu) elCtxMenu.classList.add("hidden");
+  }
+
+  if (elChart && elCtxMenu) {
+    elChart.addEventListener("contextmenu", (e) => {
+      e.preventDefault();
+      elCtxMenu.classList.remove("hidden");
+      const menuW = elCtxMenu.offsetWidth || 170;
+      const menuH = elCtxMenu.offsetHeight || 38;
+      const x = Math.min(e.clientX, window.innerWidth - menuW - 8);
+      const y = Math.min(e.clientY, window.innerHeight - menuH - 8);
+      elCtxMenu.style.left = `${Math.max(8, x)}px`;
+      elCtxMenu.style.top = `${Math.max(8, y)}px`;
+    });
+
+    window.addEventListener("mousedown", (e) => {
+      if (!elCtxMenu.contains(e.target)) hideContextMenu();
+    });
+    window.addEventListener("wheel", hideContextMenu, { passive: true });
+    window.addEventListener("resize", hideContextMenu);
+  }
+
+  if (elCtxReset) {
+    elCtxReset.addEventListener("click", () => {
+      hideContextMenu();
+      resetChartView();
+    });
+  }
 
   const btnNewTrade = document.getElementById("btn-new-trade");
   const btnCancelTrade = document.getElementById("btn-cancel-trade");
@@ -1154,20 +2008,14 @@
     });
   }
 
-  if (navReset) {
-    navReset.addEventListener("click", () => {
-      focusLastCompletedSession();
-    });
-  }
-
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      if (loginModal && !loginModal.classList.contains("hidden")) {
-        closeLoginModal();
+      if (elCtxMenu && !elCtxMenu.classList.contains("hidden")) {
+        hideContextMenu();
         return;
       }
-      if (chatOpen) {
-        setChatOpen(false);
+      if (loginModal && !loginModal.classList.contains("hidden")) {
+        closeLoginModal();
         return;
       }
       if (activePanel !== null) {
@@ -1175,9 +2023,26 @@
         return;
       }
     }
+    if (activePanel === "search" && patState.filtered.length > 0 && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        const next = Math.min(patState.filtered.length - 1, patState.selectedIdx + 1);
+        if (next >= patState.visibleCount) {
+          patState.visibleCount += 200;
+          renderPatternList();
+        }
+        selectPatternDay(next);
+        return;
+      }
+      if (e.key === "ArrowUp" && patState.selectedIdx > 0) {
+        e.preventDefault();
+        selectPatternDay(patState.selectedIdx - 1);
+        return;
+      }
+    }
     if (e.altKey && (e.key === "r" || e.key === "R")) {
       e.preventDefault();
-      focusLastCompletedSession();
+      resetChartView();
     }
   });
 

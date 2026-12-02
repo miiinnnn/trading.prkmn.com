@@ -1,3 +1,7 @@
+# Environment secrets (API keys)
+.env
+.env.*
+
 # Raw & intermediate large market data (kept locally, not deployed to Vercel)
 *.zip
 data/raw/
