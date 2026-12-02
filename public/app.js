@@ -44,13 +44,19 @@
   const LOAD_THRESHOLD = 1500;
   const FIELDS_PER_BAR = 7; // 7 x 4 bytes = 28 bytes/bar
 
+  const INTRADAY_TFS = new Set(["1m", "5m", "15m"]);
+  const DATE_ONLY_TFS = new Set(["1d", "1w", "1M"]);
+
   const state = {
     tz: "Asia/Seoul",
+    timeframe: "1m",
     manifest: null,
     loadedStartChunk: -1,
     loadedEndChunk: -1,
     adjCandles: [],
     adjEmas: [],
+    htf1h: null,
+    htf1d: null,
     candles: [],
     emas: [],
     showEma: true,
@@ -63,10 +69,10 @@
   const elChart = document.getElementById("chart-container");
   const elLoading = document.getElementById("loading-pill");
 
-  function formatDateParts(unixSec) {
+  function formatDateParts(unixSec, tzOverride) {
     const d = new Date(unixSec * 1000);
     const fmt = new Intl.DateTimeFormat("en-CA", {
-      timeZone: state.tz,
+      timeZone: tzOverride || state.tz,
       year: "numeric",
       month: "2-digit",
       day: "2-digit",
@@ -78,15 +84,20 @@
   }
 
   function formatCrosshairTime(unixSec) {
+    if (DATE_ONLY_TFS.has(state.timeframe)) {
+      const p = formatDateParts(unixSec, "UTC");
+      return state.timeframe === "1M" ? `${p.year}-${p.month}` : `${p.year}-${p.month}-${p.day}`;
+    }
     const p = formatDateParts(unixSec);
     return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
   }
 
   function formatTickMark(unixSec, tickMarkType) {
-    const p = formatDateParts(unixSec);
+    const isDateOnly = DATE_ONLY_TFS.has(state.timeframe);
+    const p = formatDateParts(unixSec, isDateOnly ? "UTC" : undefined);
     if (tickMarkType === 0) return p.year;
     if (tickMarkType === 1) return `${p.year}-${p.month}`;
-    if (tickMarkType === 2) return `${p.month}-${p.day}`;
+    if (tickMarkType === 2 || isDateOnly) return `${p.month}-${p.day}`;
     return `${p.hour}:${p.minute}`;
   }
 
@@ -876,7 +887,159 @@
     }
   }
 
-  // Attach in back-to-front order: Session Boxes -> Day Separator -> Session Volume Profile -> VA Pattern Highlight
+  // 5. Trade Journal Entry/Exit Overlay Primitive
+  class TradeOverlayPrimitive {
+    constructor() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+      this._candles = [];
+      this._trade = null; // { side, entry_ts, entry_price, exit_ts?, exit_price?, pnl_pt? }
+    }
+
+    attached({ chart: c, series: s, requestUpdate }) {
+      this._chart = c;
+      this._series = s;
+      this._requestUpdate = requestUpdate;
+    }
+
+    detached() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+    }
+
+    setCandles(candles) {
+      this._candles = candles;
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    setTrade(tr) {
+      this._trade = tr;
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    paneViews() {
+      const self = this;
+      return [
+        {
+          zOrder: () => "top",
+          renderer: () => ({
+            draw(target) {
+              if (!self._trade || !self._chart || !self._series || self._candles.length < 2) {
+                return;
+              }
+              const tr = self._trade;
+              const timeScale = self._chart.timeScale();
+              const logicalRange = timeScale.getVisibleLogicalRange();
+              if (!logicalRange) return;
+
+              const idxToCssX = buildIndexToCssX(timeScale, logicalRange, self._candles);
+              if (!idxToCssX) return;
+
+              let entryIdx = -1;
+              let exitIdx = -1;
+              for (let i = 0; i < self._candles.length; i++) {
+                const t = self._candles[i].time;
+                if (t === tr.entry_ts) entryIdx = i;
+                if (tr.exit_ts && t === tr.exit_ts) exitIdx = i;
+              }
+              if (entryIdx < 0 && exitIdx < 0) return;
+
+              // Adjust stored B-ADJ price when viewing RAW mode
+              let adjOff = 0;
+              if (!state.useAdj && state.manifest && state.manifest.adj_segments) {
+                const segs = state.manifest.adj_segments;
+                adjOff = segs[0].offset;
+                for (let k = 1; k < segs.length; k++) {
+                  if (segs[k].start <= tr.entry_ts) adjOff = segs[k].offset;
+                  else break;
+                }
+              }
+
+              const ePx = tr.entry_price - adjOff;
+              const xPx = tr.exit_price != null ? tr.exit_price - adjOff : null;
+              const yEntryCss = self._series.priceToCoordinate(ePx);
+              const yExitCss = xPx != null ? self._series.priceToCoordinate(xPx) : null;
+              if (yEntryCss === null && yExitCss === null) return;
+
+              const isWin = (tr.pnl_pt ?? 0) >= 0;
+              const accent = isWin ? "#089981" : "#ec407a";
+              const fillShade = isWin ? "rgba(8, 153, 129, 0.11)" : "rgba(236, 64, 122, 0.11)";
+
+              target.useBitmapCoordinateSpace((scope) => {
+                const ctx = scope.context;
+                const hRatio = scope.horizontalPixelRatio;
+                const vRatio = scope.verticalPixelRatio;
+
+                ctx.save();
+
+                const ex = entryIdx >= 0 ? idxToCssX(entryIdx) * hRatio : null;
+                const ey = yEntryCss !== null ? yEntryCss * vRatio : null;
+                const xx = exitIdx >= 0 ? idxToCssX(exitIdx) * hRatio : null;
+                const xy = yExitCss !== null ? yExitCss * vRatio : null;
+
+                // Shaded trade zone + connecting dashed line
+                if (ex !== null && ey !== null && xx !== null && xy !== null) {
+                  const leftX = Math.min(ex, xx);
+                  const w = Math.max(2, Math.abs(xx - ex));
+                  const topY = Math.min(ey, xy);
+                  const h = Math.max(2, Math.abs(xy - ey));
+
+                  ctx.fillStyle = fillShade;
+                  ctx.fillRect(leftX, topY, w, h);
+
+                  ctx.strokeStyle = accent;
+                  ctx.lineWidth = Math.max(1.5, Math.round(vRatio * 1.2));
+                  ctx.setLineDash([4 * hRatio, 3 * hRatio]);
+                  ctx.beginPath();
+                  ctx.moveTo(ex, ey);
+                  ctx.lineTo(xx, xy);
+                  ctx.stroke();
+                  ctx.setLineDash([]);
+                }
+
+                // Entry marker ("L" or "S")
+                const r = 7 * hRatio;
+                ctx.font = `600 ${Math.round(9 * vRatio)}px -apple-system, BlinkMacSystemFont, sans-serif`;
+                ctx.textAlign = "center";
+                ctx.textBaseline = "middle";
+
+                if (ex !== null && ey !== null) {
+                  ctx.fillStyle = "#0f0f0f";
+                  ctx.strokeStyle = "#f7f7f7";
+                  ctx.lineWidth = 1.6 * hRatio;
+                  ctx.beginPath();
+                  ctx.arc(ex, ey, r, 0, Math.PI * 2);
+                  ctx.fill();
+                  ctx.stroke();
+                  ctx.fillStyle = "#f7f7f7";
+                  ctx.fillText(tr.side === "short" ? "S" : "L", ex, ey + 0.5 * vRatio);
+                }
+
+                // Exit marker ("X")
+                if (xx !== null && xy !== null) {
+                  ctx.fillStyle = "#0f0f0f";
+                  ctx.strokeStyle = accent;
+                  ctx.lineWidth = 1.6 * hRatio;
+                  ctx.beginPath();
+                  ctx.arc(xx, xy, r, 0, Math.PI * 2);
+                  ctx.fill();
+                  ctx.stroke();
+                  ctx.fillStyle = accent;
+                  ctx.fillText("X", xx, xy + 0.5 * vRatio);
+                }
+
+                ctx.restore();
+              });
+            },
+          }),
+        },
+      ];
+    }
+  }
+
+  // Attach in back-to-front order: Session Boxes -> Day Separator -> Session Volume Profile -> VA Pattern -> Trade Overlay
   const sessionBoxes = new SessionBoxPrimitive();
   candleSeries.attachPrimitive(sessionBoxes);
 
@@ -888,6 +1051,9 @@
 
   const patternHighlight = new VaPatternHighlightPrimitive();
   candleSeries.attachPrimitive(patternHighlight);
+
+  const tradeOverlay = new TradeOverlayPrimitive();
+  candleSeries.attachPrimitive(tradeOverlay);
 
   const resizeObserver = new ResizeObserver((entries) => {
     for (const entry of entries) {
@@ -980,17 +1146,191 @@
     return { candles, emas };
   }
 
+  async function fetchHtfBin(filename) {
+    const ver = state.manifest ? state.manifest.end_time : Date.now();
+    const res = await fetch(`/data/${filename}?v=${ver}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${filename}`);
+    return decodeChunk(await res.arrayBuffer());
+  }
+
+  function computeEma20(candles) {
+    const n = candles.length;
+    const emas = new Array(n);
+    if (n === 0) return emas;
+    const alpha = 2 / 21;
+    let prev = candles[0].close;
+    for (let i = 0; i < n; i++) {
+      prev = i === 0 ? candles[0].close : candles[i].close * alpha + prev * (1 - alpha);
+      emas[i] = { time: candles[i].time, value: Math.round(prev * 100) / 100 };
+    }
+    return emas;
+  }
+
+  function aggregateBarsBySec(candles, emas, bucketSec, recomputeEma = false) {
+    const outC = [];
+    const outE = [];
+    let cur = null;
+    let curEma = null;
+    for (let i = 0; i < candles.length; i++) {
+      const c = candles[i];
+      const b = Math.floor(c.time / bucketSec) * bucketSec;
+      if (!cur || cur.time !== b) {
+        if (cur) {
+          outC.push(cur);
+          if (!recomputeEma) outE.push({ time: cur.time, value: curEma });
+        }
+        cur = {
+          time: b,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+          volume: c.volume,
+        };
+      } else {
+        if (c.high > cur.high) cur.high = c.high;
+        if (c.low < cur.low) cur.low = c.low;
+        cur.close = c.close;
+        cur.volume += c.volume;
+      }
+      if (!recomputeEma && emas && emas[i]) curEma = emas[i].value;
+    }
+    if (cur) {
+      outC.push(cur);
+      if (!recomputeEma) outE.push({ time: cur.time, value: curEma ?? cur.close });
+    }
+    return { candles: outC, emas: recomputeEma ? computeEma20(outC) : outE };
+  }
+
+  function aggregate1dToPeriod(d1Candles, period) {
+    const outC = [];
+    let cur = null;
+    for (let i = 0; i < d1Candles.length; i++) {
+      const c = d1Candles[i];
+      const dt = new Date(c.time * 1000);
+      let keySec;
+      if (period === "1w") {
+        const dow = (dt.getUTCDay() + 6) % 7; // Monday = 0
+        keySec = Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate() - dow) / 1000);
+      } else {
+        keySec = Math.floor(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), 1) / 1000);
+      }
+      if (!cur || cur.time !== keySec) {
+        if (cur) outC.push(cur);
+        cur = {
+          time: keySec,
+          open: c.open,
+          high: c.high,
+          low: c.low,
+          close: c.close,
+          volume: c.volume,
+        };
+      } else {
+        if (c.high > cur.high) cur.high = c.high;
+        if (c.low < cur.low) cur.low = c.low;
+        cur.close = c.close;
+        cur.volume += c.volume;
+      }
+    }
+    if (cur) outC.push(cur);
+    return { candles: outC, emas: computeEma20(outC) };
+  }
+
+  function getActiveTfAdjData() {
+    const tf = state.timeframe;
+    if (tf === "1m") return { candles: state.adjCandles, emas: state.adjEmas };
+    if (tf === "5m") return aggregateBarsBySec(state.adjCandles, state.adjEmas, 300, false);
+    if (tf === "15m") return aggregateBarsBySec(state.adjCandles, state.adjEmas, 900, false);
+    if (tf === "1h" && state.htf1h) return state.htf1h;
+    if (tf === "4h" && state.htf1h) return aggregateBarsBySec(state.htf1h.candles, null, 14400, true);
+    if (tf === "1d" && state.htf1d) return state.htf1d;
+    if (tf === "1w" && state.htf1d) return aggregate1dToPeriod(state.htf1d.candles, "1w");
+    if (tf === "1M" && state.htf1d) return aggregate1dToPeriod(state.htf1d.candles, "1M");
+    return { candles: state.adjCandles, emas: state.adjEmas };
+  }
+
+  function syncOverlayVisibilityForTf() {
+    const allowIntraday = INTRADAY_TFS.has(state.timeframe);
+    sessionBoxes.setVisible(allowIntraday && state.showSession);
+    svpPrimitive.setVisible(allowIntraday && state.showSvp);
+    const btnSvp = document.getElementById("toggle-svp");
+    const btnSess = document.getElementById("toggle-session");
+    if (btnSvp) btnSvp.classList.toggle("tf-hidden-ind", !allowIntraday);
+    if (btnSess) btnSess.classList.toggle("tf-hidden-ind", !allowIntraday);
+  }
+
   function renderAllSeries() {
-    const built = buildDisplaySeries(state.adjCandles, state.adjEmas, state.useAdj);
+    const src = getActiveTfAdjData();
+    const built = buildDisplaySeries(src.candles, src.emas, state.useAdj);
     state.candles = built.candles;
     state.emas = built.emas;
 
+    const allowIntraday = INTRADAY_TFS.has(state.timeframe);
     candleSeries.setData(state.candles);
     emaSeries.setData(state.emas);
-    sessionBoxes.setCandles(state.candles);
-    daySeparator.setCandles(state.candles);
-    svpPrimitive.setCandles(state.candles);
-    patternHighlight.setCandles(state.candles);
+    sessionBoxes.setCandles(allowIntraday ? state.candles : []);
+    daySeparator.setCandles(allowIntraday ? state.candles : []);
+    svpPrimitive.setCandles(allowIntraday ? state.candles : []);
+    patternHighlight.setCandles(state.timeframe === "1m" ? state.candles : []);
+    tradeOverlay.setCandles(allowIntraday ? state.candles : []);
+    syncOverlayVisibilityForTf();
+  }
+
+  async function switchTimeframe(tf, frameView = true) {
+    if (!tf || state.timeframe === tf) return;
+    state.timeframe = tf;
+
+    const tfGroup = document.getElementById("tf-group");
+    if (tfGroup) {
+      tfGroup.querySelectorAll(".tf-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.tf === tf);
+      });
+    }
+
+    setLoading(true);
+    try {
+      if ((tf === "5m" && state.adjCandles.length < 15000) || (tf === "15m" && state.adjCandles.length < 35000)) {
+        const minBars = tf === "15m" ? 35000 : 15000;
+        while (state.loadedStartChunk > 0 && state.adjCandles.length < minBars) {
+          const targetChunk = state.loadedStartChunk - 1;
+          const { candles, emas } = await fetchChunk(targetChunk);
+          state.loadedStartChunk = targetChunk;
+          state.adjCandles = candles.concat(state.adjCandles);
+          state.adjEmas = emas.concat(state.adjEmas);
+        }
+      } else if ((tf === "1h" || tf === "4h") && !state.htf1h) {
+        state.htf1h = await fetchHtfBin("htf_1h.bin");
+      } else if ((tf === "1d" || tf === "1w" || tf === "1M") && !state.htf1d) {
+        state.htf1d = await fetchHtfBin("htf_1d.bin");
+      }
+
+      chart.applyOptions({
+        timeScale: { timeVisible: !DATE_ONLY_TFS.has(tf) },
+      });
+      renderAllSeries();
+
+      if (frameView && state.candles.length > 0) {
+        if (tf === "1m") {
+          focusLastCompletedSession();
+        } else {
+          const n = state.candles.length;
+          const spanMap = { "5m": 200, "15m": 160, "1h": 150, "4h": 140, "1d": 130, "1w": 120, "1M": n };
+          const span = Math.min(n, spanMap[tf] || 150);
+          chart.priceScale("right").applyOptions({
+            autoScale: true,
+            scaleMargins: { top: 0.16, bottom: 0.16 },
+          });
+          chart.timeScale().setVisibleLogicalRange({
+            from: Math.max(-2, n - span),
+            to: n + Math.max(4, Math.round(span * 0.08)),
+          });
+        }
+      }
+    } catch (err) {
+      console.error(`Failed to switch timeframe to ${tf}:`, err);
+    } finally {
+      setLoading(false);
+    }
   }
 
   // Find the last fully completed CME daily session and frame it centered (80% width, 40% height via scaleMargins)
@@ -1086,16 +1426,17 @@
 
       if (candles.length === 0) return;
 
-      const added = candles.length;
+      const prevDisplayLen = state.candles.length;
       state.adjCandles = candles.concat(state.adjCandles);
       state.adjEmas = emas.concat(state.adjEmas);
 
       renderAllSeries();
 
+      const addedDisplay = state.candles.length - prevDisplayLen;
       if (logicalRange) {
         chart.timeScale().setVisibleLogicalRange({
-          from: logicalRange.from + added,
-          to: logicalRange.to + added,
+          from: logicalRange.from + addedDisplay,
+          to: logicalRange.to + addedDisplay,
         });
       }
     } catch (err) {
@@ -1211,6 +1552,15 @@
   }
 
   // Bottom bar toggles: EMA, SVP, Session, B-ADJ
+  const elTfGroup = document.getElementById("tf-group");
+  if (elTfGroup) {
+    elTfGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-tf]");
+      if (!btn) return;
+      switchTimeframe(btn.dataset.tf, true);
+    });
+  }
+
   document.getElementById("toggle-ema").addEventListener("click", (e) => {
     state.showEma = !state.showEma;
     e.currentTarget.classList.toggle("active", state.showEma);
@@ -1220,13 +1570,13 @@
   document.getElementById("toggle-svp").addEventListener("click", (e) => {
     state.showSvp = !state.showSvp;
     e.currentTarget.classList.toggle("active", state.showSvp);
-    svpPrimitive.setVisible(state.showSvp);
+    syncOverlayVisibilityForTf();
   });
 
   document.getElementById("toggle-session").addEventListener("click", (e) => {
     state.showSession = !state.showSession;
     e.currentTarget.classList.toggle("active", state.showSession);
-    sessionBoxes.setVisible(state.showSession);
+    syncOverlayVisibilityForTf();
   });
 
   document.getElementById("toggle-adj").addEventListener("click", (e) => {
@@ -1242,11 +1592,13 @@
 
   chart.timeScale().subscribeVisibleLogicalRangeChange((range) => {
     if (!range || state.loading || state.candles.length === 0) return;
-    if (range.from < LOAD_THRESHOLD && state.loadedStartChunk > 0) {
+    if (!INTRADAY_TFS.has(state.timeframe)) return;
+    const thresh = state.timeframe === "1m" ? LOAD_THRESHOLD : 120;
+    if (range.from < thresh && state.loadedStartChunk > 0) {
       loadMoreLeft();
     } else if (
       state.manifest &&
-      range.to > state.candles.length - LOAD_THRESHOLD &&
+      range.to > state.candles.length - thresh &&
       state.loadedEndChunk < state.manifest.chunks.length - 1
     ) {
       loadMoreRight();
@@ -1280,17 +1632,114 @@
     setInterval(updateClocks, 1000);
   }
 
-  // Login modal shell
+  // Supabase Auth & Login modal
+  const prkmnCfg = window.PRKMN_CONFIG || {};
+  const supabaseClient =
+    window.supabase && prkmnCfg.supabaseUrl && prkmnCfg.supabaseAnonKey
+      ? window.supabase.createClient(prkmnCfg.supabaseUrl, prkmnCfg.supabaseAnonKey)
+      : null;
+
+  let currentUser = null;
+  let onAuthReadyCallback = null;
+  let authMode = "login"; // "login" | "signup"
+
+  function getCurrentUserIdName() {
+    if (!currentUser || !currentUser.email) return "";
+    return currentUser.email.split("@")[0];
+  }
+
   const btnLogin = document.getElementById("btn-login");
   const loginModal = document.getElementById("login-modal");
   const loginClose = document.getElementById("login-close");
   const loginForm = document.getElementById("login-form");
   const loginEmail = document.getElementById("login-email");
+  const loginPassword = document.getElementById("login-password");
   const loginStatus = document.getElementById("login-status");
+  const authModeTabs = document.getElementById("auth-mode-tabs");
+  const loginSubmitBtn = document.getElementById("login-submit-btn");
+
+  function setAuthMode(mode) {
+    authMode = mode === "signup" ? "signup" : "login";
+    if (authModeTabs) {
+      authModeTabs.querySelectorAll(".auth-tab").forEach((t) => {
+        t.classList.toggle("active", t.dataset.mode === authMode);
+      });
+    }
+    if (loginSubmitBtn) {
+      loginSubmitBtn.textContent = authMode === "signup" ? "회원가입" : "로그인";
+    }
+    if (loginStatus) loginStatus.textContent = "";
+  }
+
+  if (authModeTabs) {
+    authModeTabs.addEventListener("click", (e) => {
+      const btn = e.target.closest(".auth-tab[data-mode]");
+      if (!btn) return;
+      setAuthMode(btn.dataset.mode);
+    });
+  }
+
+  const elOptAccountRow = document.getElementById("opt-account-row");
+  const elOptUserId = document.getElementById("opt-user-id");
+  const elBtnDeleteAccount = document.getElementById("btn-delete-account");
+  const elOptAccountStatus = document.getElementById("opt-account-status");
+
+  function updateAuthUI() {
+    if (btnLogin) {
+      if (currentUser) {
+        const idName = getCurrentUserIdName();
+        btnLogin.textContent = "로그아웃";
+        btnLogin.title = idName || "로그인됨";
+        btnLogin.classList.add("logged-in");
+      } else {
+        btnLogin.textContent = "로그인";
+        btnLogin.title = "";
+        btnLogin.classList.remove("logged-in");
+      }
+    }
+    if (elOptAccountRow) {
+      elOptAccountRow.classList.toggle("hidden", !currentUser);
+    }
+    if (elOptUserId) {
+      elOptUserId.textContent = getCurrentUserIdName();
+    }
+    if (elOptAccountStatus && !currentUser) {
+      elOptAccountStatus.textContent = "";
+    }
+    if (typeof syncBoardAuthInputs === "function") syncBoardAuthInputs();
+  }
+
+  if (elBtnDeleteAccount) {
+    elBtnDeleteAccount.addEventListener("click", async () => {
+      if (!supabaseClient || !currentUser) return;
+      const confirmed = window.confirm(
+        "정말 회원탈퇴하시겠습니까?\n작성한 게시글을 모두 삭제해야 탈퇴할 수 있으며, 저장된 매매 기록도 함께 삭제됩니다."
+      );
+      if (!confirmed) return;
+      elBtnDeleteAccount.disabled = true;
+      if (elOptAccountStatus) elOptAccountStatus.textContent = "처리 중…";
+      try {
+        const { error } = await supabaseClient.rpc("delete_my_account");
+        if (error) {
+          if (elOptAccountStatus) elOptAccountStatus.textContent = error.message;
+          return;
+        }
+        await supabaseClient.auth.signOut();
+        currentUser = null;
+        updateAuthUI();
+        if (onAuthReadyCallback) onAuthReadyCallback(null);
+        if (elOptAccountStatus) elOptAccountStatus.textContent = "회원탈퇴가 완료되었습니다.";
+      } catch (err) {
+        if (elOptAccountStatus) elOptAccountStatus.textContent = "회원탈퇴 중 오류가 발생했습니다.";
+      } finally {
+        elBtnDeleteAccount.disabled = false;
+      }
+    });
+  }
 
   function openLoginModal() {
     if (!loginModal) return;
-    if (loginStatus) loginStatus.textContent = "";
+    setAuthMode("login");
     loginModal.classList.remove("hidden");
     if (loginEmail) loginEmail.focus();
   }
@@ -1300,17 +1749,92 @@
     loginModal.classList.add("hidden");
   }
 
-  if (btnLogin) btnLogin.addEventListener("click", openLoginModal);
-  if (loginClose) loginClose.addEventListener("click", closeLoginModal);
-  if (loginModal) {
-    loginModal.addEventListener("click", (e) => {
-      if (e.target === loginModal) closeLoginModal();
+  if (btnLogin) {
+    btnLogin.addEventListener("click", async () => {
+      if (currentUser && supabaseClient) {
+        await supabaseClient.auth.signOut();
+        currentUser = null;
+        updateAuthUI();
+        if (onAuthReadyCallback) onAuthReadyCallback(null);
+      } else {
+        openLoginModal();
+      }
     });
   }
+  if (loginClose) loginClose.addEventListener("click", closeLoginModal);
   if (loginForm) {
-    loginForm.addEventListener("submit", (e) => {
+    loginForm.addEventListener("submit", async (e) => {
       e.preventDefault();
-      if (loginStatus) loginStatus.textContent = "인증 연동 준비 중입니다.";
+      if (!supabaseClient) {
+        if (loginStatus) loginStatus.textContent = "public/config.js에 Supabase URL과 Key를 입력하세요.";
+        return;
+      }
+      const rawId = loginEmail ? loginEmail.value.trim() : "";
+      const password = loginPassword ? loginPassword.value : "";
+      if (!rawId || !password) {
+        if (loginStatus) loginStatus.textContent = "아이디와 비밀번호를 입력해주세요.";
+        return;
+      }
+      if (rawId.includes("@")) {
+        if (loginStatus) loginStatus.textContent = "이메일이 아닌 아이디만 입력해주세요.";
+        return;
+      }
+      if (!/^[a-zA-Z0-9._-]{2,20}$/.test(rawId)) {
+        if (loginStatus) loginStatus.textContent = "아이디는 영문, 숫자, ._-(2~20자)만 가능합니다.";
+        return;
+      }
+      if (authMode === "signup" && password.length < 6) {
+        if (loginStatus) loginStatus.textContent = "비밀번호는 6자 이상 입력해주세요.";
+        return;
+      }
+
+      const email = `${rawId.toLowerCase()}@prkmn.local`;
+      if (loginSubmitBtn) loginSubmitBtn.disabled = true;
+      if (loginStatus) loginStatus.textContent = authMode === "signup" ? "가입 중…" : "로그인 중…";
+      try {
+        if (authMode === "signup") {
+          const { data, error } = await supabaseClient.auth.signUp({ email, password });
+          if (error) {
+            if (loginStatus) {
+              loginStatus.textContent = /already/i.test(error.message)
+                ? "이미 사용 중인 아이디입니다."
+                : error.message;
+            }
+            return;
+          }
+          if (data && data.session && data.user) {
+            currentUser = data.user;
+            if (loginPassword) loginPassword.value = "";
+            updateAuthUI();
+            closeLoginModal();
+            if (onAuthReadyCallback) onAuthReadyCallback(currentUser);
+          } else {
+            if (loginStatus) loginStatus.textContent = "가입 완료! 이제 로그인해주세요.";
+            setAuthMode("login");
+          }
+          return;
+        }
+
+        const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+        if (error) {
+          if (loginStatus) {
+            loginStatus.textContent =
+              error.message === "Invalid login credentials"
+                ? "아이디 또는 비밀번호가 올바르지 않습니다."
+                : error.message;
+          }
+          return;
+        }
+        currentUser = data.user || null;
+        if (loginPassword) loginPassword.value = "";
+        updateAuthUI();
+        closeLoginModal();
+        if (onAuthReadyCallback) onAuthReadyCallback(currentUser);
+      } catch (err) {
+        if (loginStatus) loginStatus.textContent = "요청 처리 중 오류가 발생했습니다.";
+      } finally {
+        if (loginSubmitBtn) loginSubmitBtn.disabled = false;
+      }
     });
   }
 
@@ -1320,12 +1844,14 @@
     search: document.getElementById("nav-search"),
     trades: document.getElementById("nav-trades"),
     news: document.getElementById("nav-news"),
+    board: document.getElementById("nav-board"),
     option: document.getElementById("nav-option"),
   };
   const panelViews = {
     search: document.getElementById("panel-search"),
     trades: document.getElementById("panel-trades"),
     news: document.getElementById("panel-news"),
+    board: document.getElementById("panel-board"),
     option: document.getElementById("panel-option"),
   };
   const WIDE_PANELS = new Set(["trades"]);
@@ -1438,8 +1964,11 @@
     const isOpen = panelId !== null;
     if (sideDrawer) {
       if (isOpen) {
+        const boardExpanded = panelId === "board" && elBoardPaneMain && !elBoardPaneMain.classList.contains("collapsed");
         sideDrawer.classList.toggle("medium", panelId === "search");
         sideDrawer.classList.toggle("wide", WIDE_PANELS.has(panelId));
+        sideDrawer.classList.toggle("board-list-only", panelId === "board" && !boardExpanded);
+        sideDrawer.classList.toggle("board-split", boardExpanded);
       }
       sideDrawer.classList.toggle("open", isOpen);
       sideDrawer.setAttribute("aria-hidden", isOpen ? "false" : "true");
@@ -1455,6 +1984,13 @@
       ensurePatternData();
     } else if (panelId === "news") {
       ensureNewsData();
+    } else if (panelId === "trades") {
+      renderTradesList();
+    } else if (panelId === "board") {
+      loadBoardPosts();
+    }
+    if (panelId !== "trades") {
+      stopTradePicking();
     }
   }
 
@@ -1532,7 +2068,6 @@
       <div class="news-item-top">
         <span class="news-time mono">${p.hour}:${p.minute}</span>
         <span class="news-ccy${ev.country === "USD" ? " usd" : ""}">${ev.country}</span>
-        <span class="news-dots" title="위험도 3레벨"><i></i><i></i><i></i></span>
         <span class="news-eta${eta.soon ? " soon" : ""}">${eta.text}</span>
       </div>
       <div class="news-title">${ev.title}</div>
@@ -1582,7 +2117,7 @@
     if (todayEvents.length === 0) {
       const empty = document.createElement("div");
       empty.className = "news-empty-inline";
-      empty.textContent = "금일 예정된 3레벨 지표가 없습니다.";
+      empty.textContent = "금일 예정된 지표가 없습니다.";
       secToday.appendChild(empty);
     } else {
       for (const ev of todayEvents) {
@@ -1602,7 +2137,7 @@
     if (upcomingByDay.size === 0) {
       const empty = document.createElement("div");
       empty.className = "news-empty-inline";
-      empty.textContent = "이번 주 남은 예정 3레벨 지표가 없습니다.";
+      empty.textContent = "이번 주 남은 예정 지표가 없습니다.";
       secUp.appendChild(empty);
     } else {
       for (const [dk, list] of upcomingByDay.entries()) {
@@ -1670,6 +2205,7 @@
     subPat: "all",     // "all" | specific pattern name
     openZone: "all",   // "all" | "above" | "inside" | "below"
     closeZone: "all",  // "all" | "above" | "inside" | "below"
+    outSess: "all",    // "all" | "asia" | "london" | "ny_am" | "ny_pm" | "none"
     visibleCount: 150,
     selectedIdx: -1,
   };
@@ -1752,6 +2288,7 @@
       if (patState.subPat !== "all" && d.pat !== patState.subPat) return false;
       if (patState.openZone !== "all" && d.openZone !== patState.openZone) return false;
       if (patState.closeZone !== "all" && d.closeZone !== patState.closeZone) return false;
+      if (patState.outSess !== "all" && (d.outSess || "none") !== patState.outSess) return false;
       return true;
     });
     patState.filtered = list;
@@ -1786,8 +2323,8 @@
       row.innerHTML = `
         <span class="mono">${d.date.slice(2)}</span>
         <span class="pat-name" title="${d.pat}">${d.pat}</span>
-        <span class="res-sub align-c">${ozLabel}</span>
-        <span class="res-sub align-r">${czLabel}</span>
+        <span class="res-sub">${ozLabel}</span>
+        <span class="res-sub">${czLabel}</span>
       `;
       frag.appendChild(row);
     }
@@ -1811,6 +2348,9 @@
   // Jump chart to previous day + selected pattern day, framed right of the side drawer
   async function selectPatternDay(idx) {
     if (idx < 0 || idx >= patState.filtered.length || !state.manifest) return;
+    if (state.timeframe !== "1m") {
+      await switchTimeframe("1m", false);
+    }
     const rec = patState.filtered[idx];
     patState.selectedIdx = idx;
 
@@ -1931,6 +2471,17 @@
     });
   }
 
+  const elPatOutGroup = document.getElementById("pat-out-group");
+  if (elPatOutGroup) {
+    elPatOutGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-os]");
+      if (!btn) return;
+      elPatOutGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      patState.outSess = btn.dataset.os;
+      applyPatternFilters();
+    });
+  }
+
   if (elSearchResults) {
     elSearchResults.addEventListener("click", (e) => {
       const row = e.target.closest(".pat-row");
@@ -1939,12 +2490,18 @@
     });
   }
 
-  // Full chart reset: clear Search overlay lines/markers + return to latest completed session (like refresh)
+  // Full chart reset: clear Search & Trade overlay markers + return to latest completed session
   async function resetChartView() {
     patternHighlight.setDay(null);
+    tradeOverlay.setTrade(null);
+    stopTradePicking();
     patState.selectedIdx = -1;
+    tradeState.selectedIdx = -1;
     if (elSearchResults) {
       elSearchResults.querySelectorAll(".pat-row").forEach((r) => r.classList.remove("selected"));
+    }
+    if (elTradesList) {
+      elTradesList.querySelectorAll(".trade-row").forEach((r) => r.classList.remove("selected"));
     }
 
     if (
@@ -1991,20 +2548,1011 @@
     });
   }
 
-  const btnNewTrade = document.getElementById("btn-new-trade");
-  const btnCancelTrade = document.getElementById("btn-cancel-trade");
-  const tradeForm = document.getElementById("trade-form");
+  // =========================================================================
+  // Trades Journal (2-Click Chart Capture, Auto-Context, Stats & Review)
+  // =========================================================================
+  const TRADES_STORAGE_KEY = "prkmn-trades-v1";
+  const TRADE_SESS_LABELS = {
+    asia: "Asia",
+    london: "London",
+    ny_am: "NY AM",
+    ny_pm: "NY PM",
+    other: "Other",
+  };
 
-  if (btnNewTrade && tradeForm) {
-    btnNewTrade.addEventListener("click", () => tradeForm.classList.toggle("hidden"));
+  const tradeState = {
+    items: [],
+    filtered: [],
+    filterRes: "all",   // "all" | "win" | "loss"
+    filterSess: "all",  // "all" | "asia" | "london" | "ny_am" | "ny_pm"
+    selectedIdx: -1,
+    pickStep: 0,        // 0 = idle, 1 = waiting entry click, 2 = waiting exit click
+    draft: null,
+    editingId: null,    // non-null when editing an existing trade
+    expandedMemoIds: new Set(),
+  };
+
+  const elChartStage = document.querySelector(".chart-stage");
+  const elBtnNewTrade = document.getElementById("btn-new-trade");
+  const elBtnCancelTrade = document.getElementById("btn-cancel-trade");
+  const elBtnSaveTrade = document.getElementById("btn-save-trade");
+  const elBtnRepick = document.getElementById("btn-repick-trade");
+  const elTradeForm = document.getElementById("trade-form");
+  const elPickHint = document.getElementById("trade-pick-hint");
+  const elTfSideGroup = document.getElementById("tf-side-group");
+  const elTfAutoMeta = document.getElementById("tf-auto-meta");
+  const elTfTagsGroup = document.getElementById("tf-tags-group");
+  const elTfMemo = document.getElementById("tf-memo");
+  const elTradesList = document.getElementById("trades-list");
+  const elTrStatCnt = document.getElementById("tr-stat-cnt");
+  const elTrStatWin = document.getElementById("tr-stat-win");
+  const elTrStatRr = document.getElementById("tr-stat-rr");
+  const elTrStatMfe = document.getElementById("tr-stat-mfe");
+  const elTrStatLs = document.getElementById("tr-stat-ls");
+  const elTrStatDur = document.getElementById("tr-stat-dur");
+  const elTrStatStreak = document.getElementById("tr-stat-streak");
+  const elTrStatPf = document.getElementById("tr-stat-pf");
+
+  function escapeHtml(str) {
+    return String(str)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
   }
-  if (btnCancelTrade && tradeForm) {
-    btnCancelTrade.addEventListener("click", () => tradeForm.classList.add("hidden"));
+
+  function loadTradesFromStorage() {
+    try {
+      const raw = localStorage.getItem(TRADES_STORAGE_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      tradeState.items = Array.isArray(parsed) ? parsed : [];
+    } catch (_) {
+      tradeState.items = [];
+    }
   }
-  if (tradeForm) {
-    tradeForm.addEventListener("submit", (e) => {
+
+  function saveTradesToStorage() {
+    try {
+      localStorage.setItem(TRADES_STORAGE_KEY, JSON.stringify(tradeState.items));
+    } catch (_) {}
+  }
+
+  function findChunkForTs(ts) {
+    if (!state.manifest || !state.manifest.chunks) return 0;
+    const chunks = state.manifest.chunks;
+    for (let i = 0; i < chunks.length; i++) {
+      if (ts >= chunks[i].start && ts <= chunks[i].end) return i;
+    }
+    return chunks.length - 1;
+  }
+
+  // Assign entry timestamp to the nearest of the 4 Killzone sessions (circular 24h ET distance)
+  function classifyTradeSession(unixSec) {
+    const m = getEtMinutes(unixSec);
+    let bestId = SESSION_DEFS[0].id;
+    let bestDist = Infinity;
+    for (const s of SESSION_DEFS) {
+      if (m >= s.startMin && m < s.endMin) return s.id;
+      const dStart = Math.min(Math.abs(m - s.startMin), 1440 - Math.abs(m - s.startMin));
+      const endNorm = s.endMin % 1440;
+      const dEnd = Math.min(Math.abs(m - endNorm), 1440 - Math.abs(m - endNorm));
+      const d = Math.min(dStart, dEnd);
+      if (d < bestDist) {
+        bestDist = d;
+        bestId = s.id;
+      }
+    }
+    return bestId;
+  }
+
+  function getAdjOffsetAt(unixSec) {
+    if (state.useAdj || !state.manifest || !state.manifest.adj_segments) return 0;
+    const segs = state.manifest.adj_segments;
+    let off = segs[0].offset;
+    for (let k = 1; k < segs.length; k++) {
+      if (segs[k].start <= unixSec) off = segs[k].offset;
+      else break;
+    }
+    return off;
+  }
+
+  // Clamp a screen Y coordinate to a candle's [low, high] and return B-ADJ price rounded to 0.25 tick
+  function clampPriceToCandle(barIdx, cssY) {
+    const dispBar = state.candles[barIdx];
+    const adjBar = state.adjCandles[barIdx];
+    if (!dispBar || !adjBar) return null;
+    const rawPx = candleSeries.coordinateToPrice(cssY);
+    if (rawPx === null || Number.isNaN(rawPx)) return adjBar.close;
+    const clampedDisp = Math.max(dispBar.low, Math.min(dispBar.high, rawPx));
+    const adjOff = getAdjOffsetAt(adjBar.time);
+    const adjPx = clampedDisp + adjOff;
+    return Math.round(adjPx * 4) / 4;
+  }
+
+  function syncSideButtons(side) {
+    if (!elTfSideGroup) return;
+    elTfSideGroup.querySelectorAll("button[data-side]").forEach((b) => {
+      b.classList.toggle("active", b.dataset.side === side);
+    });
+  }
+
+  function setPickStep(step) {
+    tradeState.pickStep = step;
+    if (elChartStage) elChartStage.classList.toggle("picking-mode", step > 0);
+    if (!elPickHint) return;
+    elPickHint.classList.toggle("active", step > 0);
+    if (step === 1) elPickHint.textContent = "1/2 · 차트 캔들 안의 진입 위치를 클릭하세요";
+    else if (step === 2) elPickHint.textContent = "2/2 · 차트 캔들 안의 청산 위치를 클릭하세요";
+    else elPickHint.textContent = "선택 완료 · 마커를 드래그해 위치 조정 가능";
+  }
+
+  function stopTradePicking() {
+    setPickStep(0);
+  }
+
+  function recomputeDraftMetrics() {
+    const d = tradeState.draft;
+    if (!d) return;
+
+    const dir = d.side === "short" ? -1 : 1;
+    if (d.entry_price != null && d.exit_price != null) {
+      d.pnl_pt = Math.round((d.exit_price - d.entry_price) * dir * 100) / 100;
+    }
+
+    if (d.entry_ts && d.exit_ts && d.entry_price != null) {
+      let maxH = -Infinity;
+      let minL = Infinity;
+      for (let i = 0; i < state.adjCandles.length; i++) {
+        const c = state.adjCandles[i];
+        if (c.time < d.entry_ts) continue;
+        if (c.time > d.exit_ts) break;
+        if (c.high > maxH) maxH = c.high;
+        if (c.low < minL) minL = c.low;
+      }
+      if (Number.isFinite(maxH) && Number.isFinite(minL)) {
+        if (d.side === "long") {
+          d.mfe_pt = Math.round((maxH - d.entry_price) * 100) / 100;
+          d.mae_pt = Math.round((minL - d.entry_price) * 100) / 100;
+        } else {
+          d.mfe_pt = Math.round((d.entry_price - minL) * 100) / 100;
+          d.mae_pt = Math.round((d.entry_price - maxH) * 100) / 100;
+        }
+      }
+      d.duration_min = Math.max(1, Math.round((d.exit_ts - d.entry_ts) / 60));
+    }
+
+    if (elTfAutoMeta) {
+      const sessStr = d.session ? (TRADE_SESS_LABELS[d.session] || d.session) : "—";
+      const emaStr = d.ema_pos ? (d.ema_pos === "above" ? "위" : "아래") : "—";
+      const durStr = d.duration_min ? `${d.duration_min}분` : "—";
+      const mfeStr =
+        d.mfe_pt != null && d.mae_pt != null
+          ? `+${d.mfe_pt.toFixed(1)} / ${d.mae_pt.toFixed(1)}`
+          : "—";
+      elTfAutoMeta.innerHTML = `
+        <span>세션: ${sessStr}</span>
+        <span>1h EMA: ${emaStr}</span>
+        <span>보유: ${durStr}</span>
+        <span>MFE/MAE: ${mfeStr}</span>
+      `;
+    }
+
+    if (d.entry_ts && d.entry_price != null) {
+      tradeOverlay.setTrade({ ...d });
+    }
+  }
+
+  function resetDraftForm() {
+    tradeState.draft = {
+      side: "long",
+      entry_ts: null,
+      entry_price: null,
+      exit_ts: null,
+      exit_price: null,
+      qty: 1,
+      pnl_pt: null,
+      mfe_pt: null,
+      mae_pt: null,
+      duration_min: null,
+      session: null,
+      ema_pos: null,
+      tags: [],
+      memo: "",
+    };
+    syncSideButtons("long");
+    if (elTfMemo) elTfMemo.value = "";
+    if (elTfTagsGroup) {
+      elTfTagsGroup.querySelectorAll(".tag-chip").forEach((b) => b.classList.remove("active"));
+    }
+    tradeOverlay.setTrade(null);
+    recomputeDraftMetrics();
+  }
+
+  // Subscribe to chart click for 2-click entry/exit capture at exact clicked Y within candle [low, high]
+  chart.subscribeClick((param) => {
+    if (tradeState.pickStep === 0 || !param || param.time === undefined || !param.point) return;
+    const clickedTs = param.time;
+    const barIdx = state.adjCandles.findIndex((c) => c.time === clickedTs);
+    if (barIdx < 0) return;
+
+    const bar = state.adjCandles[barIdx];
+    const emaPt = state.adjEmas[barIdx];
+    const pickedPrice = clampPriceToCandle(barIdx, param.point.y);
+    if (pickedPrice === null) return;
+    const d = tradeState.draft;
+    if (!d) return;
+
+    if (tradeState.pickStep === 1) {
+      d.entry_ts = bar.time;
+      d.entry_price = pickedPrice;
+      d.session = classifyTradeSession(bar.time);
+      d.ema_pos = emaPt && pickedPrice >= emaPt.value ? "above" : "below";
+      d.chunk_entry = findChunkForTs(bar.time);
+      setPickStep(2);
+      recomputeDraftMetrics();
+    } else if (tradeState.pickStep === 2) {
+      if (bar.time < d.entry_ts) {
+        d.exit_ts = d.entry_ts;
+        d.exit_price = d.entry_price;
+        d.chunk_exit = d.chunk_entry;
+        d.entry_ts = bar.time;
+        d.entry_price = pickedPrice;
+        d.session = classifyTradeSession(bar.time);
+        d.ema_pos = emaPt && pickedPrice >= emaPt.value ? "above" : "below";
+        d.chunk_entry = findChunkForTs(bar.time);
+      } else {
+        d.exit_ts = bar.time;
+        d.exit_price = pickedPrice;
+        d.chunk_exit = findChunkForTs(bar.time);
+      }
+      const inferredSide = d.exit_price >= d.entry_price ? "long" : "short";
+      d.side = inferredSide;
+      syncSideButtons(inferredSide);
+      setPickStep(0);
+      recomputeDraftMetrics();
+    }
+  });
+
+  // Drag-and-move Entry ("L"/"S") and Exit ("X") markers directly on chart
+  let dragHandle = null; // null | "entry" | "exit"
+
+  function getHandleScreenCoords(tr) {
+    if (!tr || state.candles.length < 2) return null;
+    const timeScale = chart.timeScale();
+    const logicalRange = timeScale.getVisibleLogicalRange();
+    if (!logicalRange) return null;
+    const idxToCssX = buildIndexToCssX(timeScale, logicalRange, state.candles);
+    if (!idxToCssX) return null;
+
+    let entryIdx = -1;
+    let exitIdx = -1;
+    for (let i = 0; i < state.candles.length; i++) {
+      const t = state.candles[i].time;
+      if (t === tr.entry_ts) entryIdx = i;
+      if (tr.exit_ts && t === tr.exit_ts) exitIdx = i;
+    }
+    const adjOff = getAdjOffsetAt(tr.entry_ts);
+    const entryPt =
+      entryIdx >= 0 && tr.entry_price != null
+        ? { x: idxToCssX(entryIdx), y: candleSeries.priceToCoordinate(tr.entry_price - adjOff) }
+        : null;
+    const exitPt =
+      exitIdx >= 0 && tr.exit_price != null
+        ? { x: idxToCssX(exitIdx), y: candleSeries.priceToCoordinate(tr.exit_price - adjOff) }
+        : null;
+    return { entryPt, exitPt };
+  }
+
+  function hitTestTradeHandle(cssX, cssY) {
+    if (!elTradeForm || elTradeForm.classList.contains("hidden") || !tradeState.draft) return null;
+    const pts = getHandleScreenCoords(tradeState.draft);
+    if (!pts) return null;
+    const hitR = 14;
+    if (pts.exitPt && pts.exitPt.y !== null) {
+      if (Math.hypot(cssX - pts.exitPt.x, cssY - pts.exitPt.y) <= hitR) return "exit";
+    }
+    if (pts.entryPt && pts.entryPt.y !== null) {
+      if (Math.hypot(cssX - pts.entryPt.x, cssY - pts.entryPt.y) <= hitR) return "entry";
+    }
+    return null;
+  }
+
+  if (elChart) {
+    elChart.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || tradeState.pickStep > 0) return;
+      const rect = elChart.getBoundingClientRect();
+      const hit = hitTestTradeHandle(e.clientX - rect.left, e.clientY - rect.top);
+      if (!hit) return;
       e.preventDefault();
-      tradeForm.classList.add("hidden");
+      e.stopPropagation();
+      dragHandle = hit;
+      chart.applyOptions({ handleScroll: { pressedMouseMove: false } });
+      if (elChartStage) {
+        elChartStage.classList.remove("hovering-handle");
+        elChartStage.classList.add("dragging-handle");
+      }
+    });
+
+    elChart.addEventListener("mousemove", (e) => {
+      const rect = elChart.getBoundingClientRect();
+      const cssX = e.clientX - rect.left;
+      const cssY = e.clientY - rect.top;
+
+      if (!dragHandle) {
+        if (tradeState.pickStep === 0 && elChartStage) {
+          const hit = hitTestTradeHandle(cssX, cssY);
+          elChartStage.classList.toggle("hovering-handle", hit !== null);
+        }
+        return;
+      }
+
+      const d = tradeState.draft;
+      if (!d || state.candles.length === 0) return;
+      const logical = chart.timeScale().coordinateToLogical(cssX);
+      if (logical === null) return;
+      const barIdx = Math.max(0, Math.min(state.candles.length - 1, Math.round(logical)));
+      const bar = state.adjCandles[barIdx];
+      const emaPt = state.adjEmas[barIdx];
+      const clampedPx = clampPriceToCandle(barIdx, cssY);
+      if (clampedPx === null) return;
+
+      if (dragHandle === "entry") {
+        d.entry_ts = bar.time;
+        d.entry_price = clampedPx;
+        d.session = classifyTradeSession(bar.time);
+        d.ema_pos = emaPt && clampedPx >= emaPt.value ? "above" : "below";
+        d.chunk_entry = findChunkForTs(bar.time);
+      } else if (dragHandle === "exit") {
+        d.exit_ts = bar.time;
+        d.exit_price = clampedPx;
+        d.chunk_exit = findChunkForTs(bar.time);
+      }
+
+      // Keep entry_ts <= exit_ts if user dragged one past the other
+      if (d.entry_ts && d.exit_ts && d.entry_ts > d.exit_ts) {
+        [d.entry_ts, d.exit_ts] = [d.exit_ts, d.entry_ts];
+        [d.entry_price, d.exit_price] = [d.exit_price, d.entry_price];
+        [d.chunk_entry, d.chunk_exit] = [d.chunk_exit, d.chunk_entry];
+        dragHandle = dragHandle === "entry" ? "exit" : "entry";
+        d.session = classifyTradeSession(d.entry_ts);
+      }
+
+      recomputeDraftMetrics();
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (!dragHandle) return;
+      dragHandle = null;
+      chart.applyOptions({ handleScroll: { pressedMouseMove: true } });
+      if (elChartStage) elChartStage.classList.remove("dragging-handle");
+    });
+  }
+
+  function formatAvgDuration(mins) {
+    if (!Number.isFinite(mins) || mins <= 0) return "—";
+    const r = Math.round(mins);
+    if (r < 60) return `${r}분`;
+    const h = Math.floor(r / 60);
+    const m = r % 60;
+    return m > 0 ? `${h}시간 ${m}분` : `${h}시간`;
+  }
+
+  function renderTradesList() {
+    if (!elTradesList) return;
+    const list = tradeState.items.filter((tr) => {
+      if (tradeState.filterRes === "win" && !(tr.pnl_pt > 0)) return false;
+      if (tradeState.filterRes === "loss" && !(tr.pnl_pt < 0)) return false;
+      if (tradeState.filterSess !== "all" && tr.session !== tradeState.filterSess) return false;
+      return true;
+    });
+    tradeState.filtered = list;
+
+    if (list.length === 0) {
+      if (elTrStatCnt) elTrStatCnt.textContent = "0";
+      if (elTrStatWin) elTrStatWin.textContent = "—";
+      if (elTrStatRr) elTrStatRr.textContent = "—";
+      if (elTrStatMfe) elTrStatMfe.textContent = "—";
+      if (elTrStatLs) elTrStatLs.textContent = "—";
+      if (elTrStatDur) elTrStatDur.textContent = "—";
+      if (elTrStatStreak) elTrStatStreak.textContent = "—";
+      if (elTrStatPf) elTrStatPf.textContent = "—";
+      elTradesList.innerHTML = '<div class="empty-state">기록된 매매가 없습니다.</div>';
+      return;
+    }
+
+    const winList = list.filter((t) => t.pnl_pt > 0);
+    const lossList = list.filter((t) => t.pnl_pt < 0);
+    const wins = winList.length;
+    const losses = lossList.length;
+    const winPct = ((wins / list.length) * 100).toFixed(1);
+
+    const avgWinPt = wins > 0 ? winList.reduce((s, t) => s + t.pnl_pt, 0) / wins : null;
+    const avgLossPt = losses > 0 ? lossList.reduce((s, t) => s + Math.abs(t.pnl_pt), 0) / losses : null;
+    let rrStr = "—";
+    if (avgWinPt != null && avgLossPt != null && avgLossPt > 0) {
+      rrStr = (avgWinPt / avgLossPt).toFixed(2);
+    } else if (avgWinPt != null && losses === 0) {
+      rrStr = "∞";
+    }
+
+    const withEx = list.filter((t) => t.mfe_pt != null && t.mae_pt != null);
+    const avgMfe = withEx.length ? withEx.reduce((s, t) => s + t.mfe_pt, 0) / withEx.length : null;
+    const avgMae = withEx.length ? withEx.reduce((s, t) => s + t.mae_pt, 0) / withEx.length : null;
+
+    const longs = list.filter((t) => t.side !== "short");
+    const shorts = list.filter((t) => t.side === "short");
+    const longWinStr = longs.length ? `${Math.round((longs.filter((t) => t.pnl_pt > 0).length / longs.length) * 100)}%` : "—";
+    const shortWinStr = shorts.length ? `${Math.round((shorts.filter((t) => t.pnl_pt > 0).length / shorts.length) * 100)}%` : "—";
+
+    const withDur = list.filter((t) => Number.isFinite(t.duration_min) && t.duration_min > 0);
+    const avgDur = withDur.length ? withDur.reduce((s, t) => s + t.duration_min, 0) / withDur.length : null;
+
+    const chrono = [...list].sort((a, b) => (a.entry_ts || 0) - (b.entry_ts || 0));
+    let maxW = 0, maxL = 0, curW = 0, curL = 0;
+    for (const t of chrono) {
+      if (t.pnl_pt > 0) {
+        curW++; curL = 0;
+        if (curW > maxW) maxW = curW;
+      } else if (t.pnl_pt < 0) {
+        curL++; curW = 0;
+        if (curL > maxL) maxL = curL;
+      } else {
+        curW = 0; curL = 0;
+      }
+    }
+
+    const grossWin = winList.reduce((s, t) => s + t.pnl_pt, 0);
+    const grossLoss = lossList.reduce((s, t) => s + Math.abs(t.pnl_pt), 0);
+    let pfStr = "—";
+    if (grossLoss > 0) pfStr = (grossWin / grossLoss).toFixed(2);
+    else if (grossWin > 0) pfStr = "∞";
+
+    if (elTrStatCnt) elTrStatCnt.textContent = `${list.length} (${wins}승 ${losses}패)`;
+    if (elTrStatWin) elTrStatWin.textContent = `${winPct}%`;
+    if (elTrStatRr) elTrStatRr.textContent = rrStr;
+    if (elTrStatMfe) {
+      elTrStatMfe.textContent =
+        avgMfe != null && avgMae != null ? `+${avgMfe.toFixed(0)} / ${avgMae.toFixed(0)}` : "—";
+    }
+    if (elTrStatLs) elTrStatLs.textContent = `${longWinStr} / ${shortWinStr}`;
+    if (elTrStatDur) elTrStatDur.textContent = formatAvgDuration(avgDur);
+    if (elTrStatStreak) elTrStatStreak.textContent = `${maxW}승 / ${maxL}패`;
+    if (elTrStatPf) elTrStatPf.textContent = pfStr;
+
+    const frag = document.createDocumentFragment();
+    for (let i = 0; i < list.length; i++) {
+      const tr = list[i];
+      const item = document.createElement("div");
+      item.className = "trade-item";
+
+      const row = document.createElement("div");
+      row.className = "trade-row" + (tradeState.selectedIdx === i ? " selected" : "");
+      row.dataset.idx = String(i);
+
+      const p = formatDateParts(tr.entry_ts);
+      const dtStr = `${p.year.slice(2)}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+      const sideLabel = tr.side === "short" ? "Short" : "Long";
+      const sideCls = tr.side === "short" ? "res-neg" : "res-pos";
+      const sessLabel = TRADE_SESS_LABELS[tr.session] || "—";
+      const durStr = tr.duration_min ? `${tr.duration_min}m` : "—";
+      const tagsStr = Array.isArray(tr.tags) && tr.tags.length > 0 ? tr.tags.join(" · ") : "";
+      const hasMemo = Boolean(tr.memo && tr.memo.trim());
+      const isExpanded = hasMemo && tradeState.expandedMemoIds.has(tr.id);
+
+      const memoCellHtml = hasMemo
+        ? `<button class="trade-memo-trigger${isExpanded ? " open" : ""}" type="button" data-memo-toggle="${escapeHtml(tr.id)}" title="메모 펼치기/접기">
+             <span class="trade-memo-text">${escapeHtml(tr.memo)}</span>
+             <span class="trade-memo-caret">▾</span>
+           </button>`
+        : `<span class="trade-memo-empty">—</span>`;
+
+      row.innerHTML = `
+        <span class="mono">${dtStr}</span>
+        <span class="${sideCls}">${sideLabel}</span>
+        <span class="res-sub">${sessLabel}</span>
+        <span class="mono res-sub">${durStr}</span>
+        <span class="trade-tag-cell" title="${escapeHtml(tagsStr)}">${escapeHtml(tagsStr) || "—"}</span>
+        ${memoCellHtml}
+        <span class="trade-row-actions">
+          <button class="trade-edit-btn" type="button" data-edit="${i}" title="수정">&#9998;</button>
+          <button class="trade-del-btn" type="button" data-del="${escapeHtml(tr.id)}" title="삭제">&times;</button>
+        </span>
+      `;
+      item.appendChild(row);
+
+      if (hasMemo) {
+        const drawer = document.createElement("div");
+        drawer.className = "trade-memo-drawer" + (isExpanded ? "" : " hidden");
+        drawer.dataset.memoDrawer = tr.id;
+        const metaBits = [];
+        if (tagsStr) metaBits.push(`태그: ${escapeHtml(tagsStr)}`);
+        if (tr.mfe_pt != null && tr.mae_pt != null) {
+          metaBits.push(`MFE/MAE: +${tr.mfe_pt.toFixed(1)} / ${tr.mae_pt.toFixed(1)}`);
+        }
+        if (tr.ema_pos) metaBits.push(`1h EMA: ${tr.ema_pos === "above" ? "위" : "아래"}`);
+        const metaHtml = metaBits.length
+          ? `<div class="trade-memo-drawer-meta mono">${metaBits.map((b) => `<span>${b}</span>`).join("")}</div>`
+          : "";
+        drawer.innerHTML = `${metaHtml}<div>${escapeHtml(tr.memo)}</div>`;
+        item.appendChild(drawer);
+      }
+
+      frag.appendChild(item);
+    }
+
+    elTradesList.innerHTML = "";
+    elTradesList.appendChild(frag);
+  }
+
+  async function selectTradeForReview(idx) {
+    if (idx < 0 || idx >= tradeState.filtered.length || !state.manifest) return;
+    if (state.timeframe !== "1m") {
+      await switchTimeframe("1m", false);
+    }
+    const tr = tradeState.filtered[idx];
+    tradeState.selectedIdx = idx;
+
+    if (elTradesList) {
+      let selectedEl = null;
+      elTradesList.querySelectorAll(".trade-row").forEach((r) => {
+        const isMatch = Number(r.dataset.idx) === idx;
+        r.classList.toggle("selected", isMatch);
+        if (isMatch) selectedEl = r;
+      });
+      if (selectedEl) selectedEl.scrollIntoView({ block: "nearest" });
+    }
+
+    const totalChunks = state.manifest.chunks.length;
+    const c0 = Math.max(0, Math.min(tr.chunk_entry ?? totalChunks - 1, tr.chunk_exit ?? totalChunks - 1));
+    const c1 = Math.min(totalChunks - 1, Math.max(tr.chunk_entry ?? totalChunks - 1, tr.chunk_exit ?? totalChunks - 1));
+
+    const alreadyLoaded = c0 >= state.loadedStartChunk && c1 <= state.loadedEndChunk;
+    if (!alreadyLoaded) {
+      setLoading(true);
+      try {
+        let allCandles = [];
+        let allEmas = [];
+        for (let ci = c0; ci <= c1; ci++) {
+          const { candles, emas } = await fetchChunk(ci);
+          allCandles = allCandles.concat(candles);
+          allEmas = allEmas.concat(emas);
+        }
+        state.loadedStartChunk = c0;
+        state.loadedEndChunk = c1;
+        state.adjCandles = allCandles;
+        state.adjEmas = allEmas;
+        renderAllSeries();
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    tradeOverlay.setTrade(tr);
+
+    // Frame around entry..exit with comfortable context right of the 720px Trades drawer
+    let eIdx = -1;
+    let xIdx = -1;
+    for (let i = 0; i < state.candles.length; i++) {
+      const t = state.candles[i].time;
+      if (eIdx < 0 && t >= tr.entry_ts) eIdx = i;
+      if (t <= tr.exit_ts) xIdx = i;
+    }
+    if (eIdx < 0) return;
+    if (xIdx < eIdx) xIdx = eIdx;
+
+    const span = Math.max(60, (xIdx - eIdx + 1) * 2.4);
+    const center = (eIdx + xIdx) * 0.5;
+    const fromBar = center - span * 0.5;
+    const toBar = center + span * 0.5;
+
+    const priceAxisW = 68;
+    const plotW = Math.max(300, elChart.clientWidth - priceAxisW);
+    const drawerOpen = sideDrawer && sideDrawer.classList.contains("open");
+    const drawerW = drawerOpen ? sideDrawer.offsetWidth : 0;
+    const visibleW = Math.max(160, plotW - drawerW);
+    const targetPx = visibleW * 0.80;
+    const barPx = targetPx / span;
+    const padLeft = (drawerW + visibleW * 0.10) / barPx;
+    const padRight = (visibleW * 0.10) / barPx;
+
+    chart.priceScale("right").applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.20, bottom: 0.20 },
+    });
+    chart.timeScale().setVisibleLogicalRange({
+      from: fromBar - padLeft,
+      to: toBar + padRight,
+    });
+  }
+
+  async function startEditTrade(idx) {
+    if (idx < 0 || idx >= tradeState.filtered.length || !elTradeForm) return;
+    const tr = tradeState.filtered[idx];
+    await selectTradeForReview(idx);
+
+    tradeState.editingId = tr.id;
+    tradeState.draft = {
+      side: tr.side || "long",
+      entry_ts: tr.entry_ts,
+      entry_price: tr.entry_price,
+      exit_ts: tr.exit_ts || tr.entry_ts,
+      exit_price: tr.exit_price,
+      qty: tr.qty || 1,
+      pnl_pt: tr.pnl_pt ?? 0,
+      mfe_pt: tr.mfe_pt ?? null,
+      mae_pt: tr.mae_pt ?? null,
+      duration_min: tr.duration_min || 1,
+      session: tr.session || "other",
+      ema_pos: tr.ema_pos || null,
+      tags: Array.isArray(tr.tags) ? [...tr.tags] : [],
+      memo: tr.memo || "",
+      chunk_entry: tr.chunk_entry,
+      chunk_exit: tr.chunk_exit,
+      created_at: tr.created_at,
+    };
+
+    syncSideButtons(tradeState.draft.side);
+    if (elTfMemo) elTfMemo.value = tradeState.draft.memo;
+    if (elTfTagsGroup) {
+      const tagSet = new Set(tradeState.draft.tags);
+      elTfTagsGroup.querySelectorAll(".tag-chip").forEach((b) => {
+        b.classList.toggle("active", tagSet.has(b.dataset.tag));
+      });
+    }
+    if (elBtnSaveTrade) elBtnSaveTrade.textContent = "수정 저장";
+    elTradeForm.classList.remove("hidden");
+    setPickStep(0);
+    if (elPickHint) elPickHint.textContent = "수정 중 · 마커를 드래그하거나 태그·메모를 수정하세요";
+    recomputeDraftMetrics();
+  }
+
+  // Trade form & filter event bindings
+  if (elBtnNewTrade && elTradeForm) {
+    elBtnNewTrade.addEventListener("click", async () => {
+      const willOpen = elTradeForm.classList.contains("hidden") || tradeState.editingId !== null;
+      if (willOpen && state.timeframe !== "1m") {
+        await switchTimeframe("1m", true);
+      }
+      tradeState.editingId = null;
+      if (elBtnSaveTrade) elBtnSaveTrade.textContent = "저장";
+      elTradeForm.classList.toggle("hidden", !willOpen);
+      if (willOpen) {
+        resetDraftForm();
+        setPickStep(1);
+      } else {
+        stopTradePicking();
+        tradeOverlay.setTrade(null);
+      }
+    });
+  }
+
+  if (elBtnCancelTrade && elTradeForm) {
+    elBtnCancelTrade.addEventListener("click", () => {
+      tradeState.editingId = null;
+      if (elBtnSaveTrade) elBtnSaveTrade.textContent = "저장";
+      elTradeForm.classList.add("hidden");
+      stopTradePicking();
+      tradeOverlay.setTrade(null);
+    });
+  }
+
+  if (elBtnRepick) {
+    elBtnRepick.addEventListener("click", () => {
+      const prevEditId = tradeState.editingId;
+      const prevTags = elTfTagsGroup
+        ? [...elTfTagsGroup.querySelectorAll(".tag-chip.active")].map((b) => b.dataset.tag)
+        : [];
+      const prevMemo = elTfMemo ? elTfMemo.value : "";
+      resetDraftForm();
+      tradeState.editingId = prevEditId;
+      if (prevEditId) {
+        if (elTfMemo) elTfMemo.value = prevMemo;
+        if (elTfTagsGroup) {
+          const s = new Set(prevTags);
+          elTfTagsGroup.querySelectorAll(".tag-chip").forEach((b) => b.classList.toggle("active", s.has(b.dataset.tag)));
+        }
+      }
+      setPickStep(1);
+    });
+  }
+
+  if (elTfSideGroup) {
+    elTfSideGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-side]");
+      if (!btn || !tradeState.draft) return;
+      tradeState.draft.side = btn.dataset.side;
+      syncSideButtons(btn.dataset.side);
+      recomputeDraftMetrics();
+    });
+  }
+
+  if (elTfTagsGroup) {
+    elTfTagsGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest(".tag-chip");
+      if (!btn) return;
+      btn.classList.toggle("active");
+    });
+  }
+
+  function toDbTradeRow(record, userId) {
+    return {
+      id: record.id,
+      user_id: userId,
+      side: record.side || "long",
+      entry_ts: record.entry_ts,
+      entry_price: record.entry_price,
+      exit_ts: record.exit_ts || record.entry_ts,
+      exit_price: record.exit_price,
+      qty: record.qty || 1,
+      pnl_pt: record.pnl_pt ?? 0,
+      mfe_pt: record.mfe_pt ?? null,
+      mae_pt: record.mae_pt ?? null,
+      duration_min: record.duration_min || 1,
+      session: record.session || "other",
+      ema_pos: record.ema_pos || null,
+      tags: Array.isArray(record.tags) ? record.tags : [],
+      memo: record.memo || "",
+      chunk_entry: record.chunk_entry ?? null,
+      chunk_exit: record.chunk_exit ?? null,
+      created_at: record.created_at || new Date().toISOString(),
+    };
+  }
+
+  async function syncTradesFromCloud() {
+    if (!supabaseClient || !currentUser) {
+      loadTradesFromStorage();
+      tradeState.selectedIdx = -1;
+      renderTradesList();
+      return;
+    }
+    try {
+      const { data, error } = await supabaseClient
+        .from("trades")
+        .select("*")
+        .order("entry_ts", { ascending: false });
+      if (error) throw error;
+
+      // Auto-migrate existing local trades into Supabase on first login if DB is empty
+      if (Array.isArray(data) && data.length === 0) {
+        loadTradesFromStorage();
+        if (tradeState.items.length > 0) {
+          const rows = tradeState.items.map((tr) => toDbTradeRow(tr, currentUser.id));
+          const { error: upErr } = await supabaseClient.from("trades").upsert(rows, { onConflict: "id" });
+          if (!upErr) {
+            renderTradesList();
+            return;
+          }
+        }
+      }
+
+      tradeState.items = Array.isArray(data) ? data : [];
+      tradeState.selectedIdx = -1;
+      renderTradesList();
+    } catch (err) {
+      console.error("Failed to sync trades from Supabase:", err);
+      loadTradesFromStorage();
+      renderTradesList();
+    }
+  }
+
+  if (elTradeForm) {
+    elTradeForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      recomputeDraftMetrics();
+      const d = tradeState.draft;
+      if (!d || d.entry_price == null || d.exit_price == null || Number.isNaN(d.entry_price) || Number.isNaN(d.exit_price)) {
+        if (elPickHint) elPickHint.textContent = "차트에서 진입·청산 캔들을 먼저 클릭해주세요";
+        return;
+      }
+      // Fallback timestamps if user typed prices manually without clicking chart
+      if (!d.entry_ts && state.adjCandles.length > 0) {
+        const last = state.adjCandles[state.adjCandles.length - 1];
+        d.entry_ts = last.time;
+        d.exit_ts = last.time;
+        d.session = classifyTradeSession(last.time);
+        d.chunk_entry = findChunkForTs(last.time);
+        d.chunk_exit = d.chunk_entry;
+      }
+      const tags = elTfTagsGroup
+        ? [...elTfTagsGroup.querySelectorAll(".tag-chip.active")].map((b) => b.dataset.tag)
+        : [];
+      const isEditing = Boolean(tradeState.editingId);
+      const existing = isEditing ? tradeState.items.find((t) => t.id === tradeState.editingId) : null;
+      const record = {
+        id: isEditing ? tradeState.editingId : `tr_${Date.now()}`,
+        side: d.side,
+        entry_ts: d.entry_ts,
+        entry_price: d.entry_price,
+        exit_ts: d.exit_ts || d.entry_ts,
+        exit_price: d.exit_price,
+        qty: d.qty || 1,
+        pnl_pt: d.pnl_pt ?? 0,
+        mfe_pt: d.mfe_pt,
+        mae_pt: d.mae_pt,
+        duration_min: d.duration_min || 1,
+        session: d.session || "other",
+        ema_pos: d.ema_pos || null,
+        tags,
+        memo: elTfMemo ? elTfMemo.value.trim() : "",
+        chunk_entry: d.chunk_entry ?? findChunkForTs(d.entry_ts),
+        chunk_exit: d.chunk_exit ?? findChunkForTs(d.exit_ts || d.entry_ts),
+        created_at: existing && existing.created_at ? existing.created_at : new Date().toISOString(),
+      };
+
+      if (supabaseClient && currentUser) {
+        const dbRow = toDbTradeRow(record, currentUser.id);
+        const { error } = isEditing
+          ? await supabaseClient.from("trades").update(dbRow).eq("id", record.id)
+          : await supabaseClient.from("trades").insert(dbRow);
+        if (error) {
+          console.error("Failed to save trade to Supabase:", error);
+          if (elPickHint) elPickHint.textContent = `DB 저장 실패: ${error.message}`;
+          return;
+        }
+      }
+
+      if (isEditing) {
+        tradeState.items = tradeState.items.map((t) => (t.id === record.id ? record : t));
+      } else {
+        tradeState.items.unshift(record);
+      }
+      if (!supabaseClient || !currentUser) {
+        saveTradesToStorage();
+      }
+
+      tradeState.editingId = null;
+      if (elBtnSaveTrade) elBtnSaveTrade.textContent = "저장";
+      elTradeForm.classList.add("hidden");
+      stopTradePicking();
+      tradeState.selectedIdx = tradeState.items.findIndex((t) => t.id === record.id);
+      renderTradesList();
+      tradeOverlay.setTrade(record);
+    });
+  }
+
+  const elTradesResGroup = document.getElementById("trades-res-group");
+  if (elTradesResGroup) {
+    elTradesResGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-res]");
+      if (!btn) return;
+      elTradesResGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      tradeState.filterRes = btn.dataset.res;
+      tradeState.selectedIdx = -1;
+      renderTradesList();
+    });
+  }
+
+  const elTradesSessGroup = document.getElementById("trades-sess-group");
+  if (elTradesSessGroup) {
+    elTradesSessGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-sess]");
+      if (!btn) return;
+      elTradesSessGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      tradeState.filterSess = btn.dataset.sess;
+      tradeState.selectedIdx = -1;
+      renderTradesList();
+    });
+  }
+
+  if (elTradesList) {
+    elTradesList.addEventListener("click", (e) => {
+      const editBtn = e.target.closest("button[data-edit]");
+      if (editBtn) {
+        e.stopPropagation();
+        startEditTrade(Number(editBtn.dataset.edit));
+        return;
+      }
+      const delBtn = e.target.closest("button[data-del]");
+      if (delBtn) {
+        e.stopPropagation();
+        const delId = delBtn.dataset.del;
+        tradeState.expandedMemoIds.delete(delId);
+        tradeState.items = tradeState.items.filter((t) => t.id !== delId);
+        if (supabaseClient && currentUser) {
+          supabaseClient
+            .from("trades")
+            .delete()
+            .eq("id", delId)
+            .then(({ error }) => {
+              if (error) console.error("Failed to delete trade from Supabase:", error);
+            });
+        } else {
+          saveTradesToStorage();
+        }
+        tradeState.selectedIdx = -1;
+        tradeOverlay.setTrade(null);
+        renderTradesList();
+        return;
+      }
+      const memoBtn = e.target.closest("button[data-memo-toggle]");
+      if (memoBtn) {
+        e.stopPropagation();
+        const id = memoBtn.dataset.memoToggle;
+        const item = memoBtn.closest(".trade-item");
+        const drawer = item ? item.querySelector(".trade-memo-drawer") : null;
+        if (tradeState.expandedMemoIds.has(id)) {
+          tradeState.expandedMemoIds.delete(id);
+          memoBtn.classList.remove("open");
+          if (drawer) drawer.classList.add("hidden");
+        } else {
+          tradeState.expandedMemoIds.add(id);
+          memoBtn.classList.add("open");
+          if (drawer) drawer.classList.remove("hidden");
+        }
+        return;
+      }
+      const row = e.target.closest(".trade-row");
+      if (!row) return;
+      selectTradeForReview(Number(row.dataset.idx));
+    });
+  }
+
+  // JSON Export / Import backup
+  const elBtnExportTrades = document.getElementById("btn-export-trades");
+  const elBtnImportTrades = document.getElementById("btn-import-trades");
+  const elInputImportTrades = document.getElementById("input-import-trades");
+
+  if (elBtnExportTrades) {
+    elBtnExportTrades.addEventListener("click", () => {
+      const blob = new Blob([JSON.stringify(tradeState.items, null, 2)], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `prkmn-trades-${new Date().toISOString().slice(0, 10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+  }
+
+  if (elBtnImportTrades && elInputImportTrades) {
+    elBtnImportTrades.addEventListener("click", () => elInputImportTrades.click());
+    elInputImportTrades.addEventListener("change", async () => {
+      const file = elInputImportTrades.files && elInputImportTrades.files[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        if (Array.isArray(parsed)) {
+          if (supabaseClient && currentUser) {
+            const rows = parsed.map((tr) => toDbTradeRow(tr, currentUser.id));
+            const { error } = await supabaseClient.from("trades").upsert(rows, { onConflict: "id" });
+            if (error) console.error("Failed to import trades to Supabase:", error);
+            await syncTradesFromCloud();
+          } else {
+            tradeState.items = parsed;
+            saveTradesToStorage();
+            tradeState.selectedIdx = -1;
+            renderTradesList();
+          }
+        }
+      } catch (err) {
+        console.error("Failed to import trades JSON:", err);
+      } finally {
+        elInputImportTrades.value = "";
+      }
+    });
+  }
+
+  onAuthReadyCallback = () => {
+    syncTradesFromCloud();
+  };
+
+  loadTradesFromStorage();
+
+  if (supabaseClient) {
+    supabaseClient.auth.getSession().then(({ data }) => {
+      currentUser = data && data.session ? data.session.user : null;
+      updateAuthUI();
+      if (currentUser) syncTradesFromCloud();
+    });
+    supabaseClient.auth.onAuthStateChange((_event, session) => {
+      const nextUser = session ? session.user : null;
+      const prevId = currentUser ? currentUser.id : null;
+      const nextId = nextUser ? nextUser.id : null;
+      currentUser = nextUser;
+      updateAuthUI();
+      if (prevId !== nextId) syncTradesFromCloud();
     });
   }
 
@@ -2040,11 +3588,468 @@
         return;
       }
     }
+    if (
+      activePanel === "trades" &&
+      elTradeForm &&
+      elTradeForm.classList.contains("hidden") &&
+      tradeState.filtered.length > 0 &&
+      !e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey
+    ) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        const next = Math.min(tradeState.filtered.length - 1, tradeState.selectedIdx + 1);
+        selectTradeForReview(next);
+        return;
+      }
+      if (e.key === "ArrowUp" && tradeState.selectedIdx > 0) {
+        e.preventDefault();
+        selectTradeForReview(tradeState.selectedIdx - 1);
+        return;
+      }
+    }
     if (e.altKey && (e.key === "r" || e.key === "R")) {
       e.preventDefault();
       resetChartView();
     }
   });
+
+  // =========================================================================
+  // Board Panel (Anonymous Free Board via Supabase Public Views & Secure RPCs)
+  // =========================================================================
+  const BOARD_NICK_KEY = "prkmn-board-nick";
+  const boardState = {
+    posts: [],
+    currentPost: null,
+    comments: [],
+    searchQuery: "",
+  };
+
+  const elBoardPaneMain = document.getElementById("board-pane-main");
+  const elBoardSearch = document.getElementById("board-search");
+  const elBoardList = document.getElementById("board-list");
+  const elBoardWriteForm = document.getElementById("board-write-form");
+  const elBtnNewPost = document.getElementById("btn-new-post");
+  const elBtnCancelPost = document.getElementById("btn-cancel-post");
+  const elBtnBoardCloseWrite = document.getElementById("btn-board-close-write");
+  const elBtnBoardCloseDetail = document.getElementById("btn-board-close-detail");
+  const elBfAuthor = document.getElementById("bf-author");
+  const elBfPassword = document.getElementById("bf-password");
+  const elBfTitle = document.getElementById("bf-title");
+  const elBfContent = document.getElementById("bf-content");
+  const elBfStatus = document.getElementById("bf-status");
+
+  const elBoardDetailWrap = document.getElementById("board-detail-wrap");
+  const elBdDelPw = document.getElementById("bd-del-pw");
+  const elBtnBoardDelPost = document.getElementById("btn-board-del-post");
+  const elBdStatus = document.getElementById("bd-status");
+  const elBdTitle = document.getElementById("bd-title");
+  const elBdAuthor = document.getElementById("bd-author");
+  const elBdDate = document.getElementById("bd-date");
+  const elBdContent = document.getElementById("bd-content");
+  const elBdCmtCnt = document.getElementById("bd-cmt-cnt");
+  const elBdComments = document.getElementById("bd-comments");
+  const elBoardCmtForm = document.getElementById("board-cmt-form");
+  const elBcAuthor = document.getElementById("bc-author");
+  const elBcPassword = document.getElementById("bc-password");
+  const elBcContent = document.getElementById("bc-content");
+  const elBcStatus = document.getElementById("bc-status");
+
+  function formatBoardTime(isoStr) {
+    if (!isoStr) return "—";
+    const sec = Math.floor(new Date(isoStr).getTime() / 1000);
+    if (!Number.isFinite(sec)) return "—";
+    const p = formatDateParts(sec);
+    return `${p.month}-${p.day} ${p.hour}:${p.minute}`;
+  }
+
+  // Switch 2nd pane between "empty" (collapsed 1-col) | "write" (2-col) | "detail" (2-col)
+  function setBoardRightMode(mode) {
+    const expanded = mode === "write" || mode === "detail";
+    if (elBoardPaneMain) elBoardPaneMain.classList.toggle("collapsed", !expanded);
+    if (elBoardWriteForm) elBoardWriteForm.classList.toggle("hidden", mode !== "write");
+    if (elBoardDetailWrap) elBoardDetailWrap.classList.toggle("hidden", mode !== "detail");
+    if (sideDrawer && activePanel === "board") {
+      sideDrawer.classList.toggle("board-list-only", !expanded);
+      sideDrawer.classList.toggle("board-split", expanded);
+    }
+    if (mode !== "detail") {
+      boardState.currentPost = null;
+      if (elBdDelPw) {
+        elBdDelPw.classList.add("hidden");
+        elBdDelPw.value = "";
+      }
+      if (elBdStatus) elBdStatus.textContent = "";
+      renderBoardList();
+    }
+  }
+
+  function renderAuthorBadgeHtml(author, isMember) {
+    const cls = isMember ? "author-member" : "author-guest";
+    const mark = isMember ? '<span class="member-mark" title="로그인 회원">✦</span>' : "";
+    return `<span class="author-wrap ${cls}"><span>${escapeHtml(author)}</span>${mark}</span>`;
+  }
+
+  function syncBoardAuthInputs() {
+    const idName = getCurrentUserIdName();
+    const isLoggedIn = Boolean(currentUser && idName);
+    const savedNick = localStorage.getItem(BOARD_NICK_KEY) || "";
+
+    if (elBfAuthor) {
+      elBfAuthor.readOnly = isLoggedIn;
+      if (isLoggedIn) elBfAuthor.value = idName;
+      else if (!elBfAuthor.value && savedNick) elBfAuthor.value = savedNick;
+    }
+    if (elBfPassword) {
+      elBfPassword.classList.toggle("hidden", isLoggedIn);
+      if (isLoggedIn) elBfPassword.value = "";
+    }
+    if (elBcAuthor) {
+      elBcAuthor.readOnly = isLoggedIn;
+      if (isLoggedIn) elBcAuthor.value = idName;
+      else if (!elBcAuthor.value && savedNick) elBcAuthor.value = savedNick;
+    }
+    if (elBcPassword) {
+      elBcPassword.classList.toggle("hidden", isLoggedIn);
+      if (isLoggedIn) elBcPassword.value = "";
+    }
+    if (boardState.currentPost && elBtnBoardDelPost) {
+      const p = boardState.currentPost;
+      const canDel = p.is_member ? Boolean(currentUser && currentUser.id === p.user_id) : true;
+      elBtnBoardDelPost.classList.toggle("hidden", !canDel);
+      if (elBdDelPw) elBdDelPw.classList.add("hidden");
+    }
+    if (boardState.currentPost) renderBoardComments();
+  }
+
+  function renderBoardList() {
+    if (!elBoardList) return;
+    if (boardState.posts.length === 0) {
+      elBoardList.innerHTML = '<div class="empty-state">아직 작성된 글이 없습니다.</div>';
+      return;
+    }
+    const q = boardState.searchQuery.trim().toLowerCase();
+    const visiblePosts = q
+      ? boardState.posts.filter(
+          (p) =>
+            (p.title && p.title.toLowerCase().includes(q)) ||
+            (p.content && p.content.toLowerCase().includes(q)) ||
+            (p.author && p.author.toLowerCase().includes(q))
+        )
+      : boardState.posts;
+
+    if (visiblePosts.length === 0) {
+      elBoardList.innerHTML = '<div class="empty-state">검색 결과가 없습니다.</div>';
+      return;
+    }
+    const curId = boardState.currentPost ? Number(boardState.currentPost.id) : -1;
+    const frag = document.createDocumentFragment();
+    for (const post of visiblePosts) {
+      const row = document.createElement("div");
+      row.className = "board-row" + (Number(post.id) === curId ? " selected" : "");
+      row.dataset.postId = String(post.id);
+      const cmtBadge = post.comment_count > 0 ? `<span class="board-cmt-badge">[${post.comment_count}]</span>` : "";
+      row.innerHTML = `
+        <div class="board-row-title">
+          <span class="board-row-title-text">${escapeHtml(post.title)}</span>
+          ${cmtBadge}
+        </div>
+        <div class="board-row-sub">
+          <span class="board-row-author">${renderAuthorBadgeHtml(post.author, post.is_member)}</span>
+          <span class="board-row-date mono">${formatBoardTime(post.created_at)}</span>
+        </div>
+      `;
+      frag.appendChild(row);
+    }
+    elBoardList.innerHTML = "";
+    elBoardList.appendChild(frag);
+  }
+
+  async function loadBoardPosts() {
+    if (!supabaseClient) {
+      if (elBoardList) elBoardList.innerHTML = '<div class="empty-state">Supabase 연결이 필요합니다.</div>';
+      return;
+    }
+    try {
+      const { data, error } = await supabaseClient
+        .from("board_posts_public")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .limit(100);
+      if (error) throw error;
+      boardState.posts = Array.isArray(data) ? data : [];
+      renderBoardList();
+    } catch (err) {
+      console.error("Failed to load board posts:", err);
+      if (elBoardList) {
+        elBoardList.innerHTML = '<div class="empty-state">게시판 테이블(board_schema.sql)을 먼저 실행해주세요.</div>';
+      }
+    }
+  }
+
+  function renderBoardComments() {
+    if (!elBdComments) return;
+    if (elBdCmtCnt) elBdCmtCnt.textContent = String(boardState.comments.length);
+    if (boardState.comments.length === 0) {
+      elBdComments.innerHTML = '<div class="news-empty-inline">댓글이 없습니다.</div>';
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    for (const c of boardState.comments) {
+      const item = document.createElement("div");
+      item.className = "board-cmt-item";
+      const canDel = c.is_member ? Boolean(currentUser && currentUser.id === c.user_id) : true;
+      const delHtml = canDel
+        ? `<button class="board-cmt-del" type="button" data-cmt-del="${c.id}" data-cmt-member="${c.is_member ? "1" : "0"}" title="댓글 삭제">&times;</button>`
+        : "";
+      item.innerHTML = `
+        <div class="board-cmt-top">
+          <div class="board-cmt-meta">
+            ${renderAuthorBadgeHtml(c.author, c.is_member)}
+            <span class="board-cmt-time mono">${formatBoardTime(c.created_at)}</span>
+          </div>
+          ${delHtml}
+        </div>
+        <div class="board-cmt-body">${escapeHtml(c.content)}</div>
+      `;
+      frag.appendChild(item);
+    }
+    elBdComments.innerHTML = "";
+    elBdComments.appendChild(frag);
+  }
+
+  async function openBoardPost(postId) {
+    const post = boardState.posts.find((p) => Number(p.id) === Number(postId));
+    if (!post || !supabaseClient) return;
+    boardState.currentPost = post;
+    setBoardRightMode("detail");
+    renderBoardList();
+
+    if (elBdDelPw) {
+      elBdDelPw.classList.add("hidden");
+      elBdDelPw.value = "";
+    }
+    if (elBdStatus) elBdStatus.textContent = "";
+    if (elBcStatus) elBcStatus.textContent = "";
+
+    if (elBdTitle) elBdTitle.textContent = post.title;
+    if (elBdAuthor) elBdAuthor.innerHTML = renderAuthorBadgeHtml(post.author, post.is_member);
+    if (elBdDate) elBdDate.textContent = formatBoardTime(post.created_at);
+    if (elBdContent) elBdContent.textContent = post.content;
+
+    syncBoardAuthInputs();
+    await refreshCurrentPostComments();
+  }
+
+  async function refreshCurrentPostComments() {
+    if (!supabaseClient || !boardState.currentPost) return;
+    try {
+      const { data, error } = await supabaseClient
+        .from("board_comments_public")
+        .select("*")
+        .eq("post_id", boardState.currentPost.id)
+        .order("created_at", { ascending: true });
+      if (error) throw error;
+      boardState.comments = Array.isArray(data) ? data : [];
+      renderBoardComments();
+    } catch (err) {
+      console.error("Failed to load board comments:", err);
+    }
+  }
+
+  // Auto-refresh board every 15s while Board panel is open and tab is visible
+  setInterval(() => {
+    if (activePanel !== "board" || document.hidden || !supabaseClient) return;
+    if (elBoardWriteForm && !elBoardWriteForm.classList.contains("hidden")) return;
+    if (boardState.currentPost) {
+      refreshCurrentPostComments();
+    } else {
+      loadBoardPosts();
+    }
+  }, 15_000);
+
+  if (elBtnNewPost && elBoardWriteForm) {
+    elBtnNewPost.addEventListener("click", () => {
+      setBoardRightMode("write");
+      syncBoardAuthInputs();
+      if (elBfStatus) elBfStatus.textContent = "";
+      if (elBfTitle) elBfTitle.focus({ preventScroll: true });
+    });
+  }
+
+  if (elBtnCancelPost && elBoardWriteForm) {
+    elBtnCancelPost.addEventListener("click", () => {
+      setBoardRightMode("empty");
+    });
+  }
+
+  if (elBtnBoardCloseWrite) {
+    elBtnBoardCloseWrite.addEventListener("click", () => setBoardRightMode("empty"));
+  }
+
+  if (elBtnBoardCloseDetail) {
+    elBtnBoardCloseDetail.addEventListener("click", () => setBoardRightMode("empty"));
+  }
+
+  if (elBoardWriteForm) {
+    elBoardWriteForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!supabaseClient) return;
+      const isLoggedIn = Boolean(currentUser);
+      const author = isLoggedIn ? getCurrentUserIdName() : (elBfAuthor ? elBfAuthor.value.trim() : "");
+      const password = isLoggedIn ? "" : (elBfPassword ? elBfPassword.value : "");
+      const title = elBfTitle ? elBfTitle.value.trim() : "";
+      const content = elBfContent ? elBfContent.value.trim() : "";
+
+      if (!title || !content || (!isLoggedIn && (!author || !password))) {
+        if (elBfStatus) {
+          elBfStatus.textContent = isLoggedIn
+            ? "제목과 내용을 모두 입력하세요."
+            : "닉네임, 비밀번호, 제목, 내용을 모두 입력하세요.";
+        }
+        return;
+      }
+      if (elBfStatus) elBfStatus.textContent = "";
+      try {
+        const { data: newId, error } = await supabaseClient.rpc("create_board_post", {
+          p_author: author,
+          p_password: password,
+          p_title: title,
+          p_content: content,
+        });
+        if (error) {
+          if (elBfStatus) elBfStatus.textContent = error.message;
+          return;
+        }
+        try { localStorage.setItem(BOARD_NICK_KEY, author); } catch (_) {}
+        if (elBfTitle) elBfTitle.value = "";
+        if (elBfContent) elBfContent.value = "";
+        if (elBfPassword) elBfPassword.value = "";
+        await loadBoardPosts();
+        if (newId) openBoardPost(newId);
+        else setBoardRightMode("empty");
+      } catch (err) {
+        if (elBfStatus) elBfStatus.textContent = "등록 중 오류가 발생했습니다.";
+      }
+    });
+  }
+
+  if (elBoardSearch) {
+    elBoardSearch.addEventListener("input", () => {
+      boardState.searchQuery = elBoardSearch.value;
+      renderBoardList();
+    });
+  }
+
+  if (elBoardList) {
+    elBoardList.addEventListener("click", (e) => {
+      const row = e.target.closest(".board-row");
+      if (!row) return;
+      const pid = Number(row.dataset.postId);
+      if (boardState.currentPost && Number(boardState.currentPost.id) === pid) {
+        setBoardRightMode("empty");
+      } else {
+        openBoardPost(pid);
+      }
+    });
+  }
+
+  if (elBtnBoardDelPost) {
+    elBtnBoardDelPost.addEventListener("click", async () => {
+      if (!supabaseClient || !boardState.currentPost) return;
+      const isOwnMemberPost = Boolean(
+        boardState.currentPost.is_member && currentUser && currentUser.id === boardState.currentPost.user_id
+      );
+      if (!isOwnMemberPost && elBdDelPw && elBdDelPw.classList.contains("hidden")) {
+        elBdDelPw.classList.remove("hidden");
+        elBdDelPw.focus({ preventScroll: true });
+        return;
+      }
+      const pw = isOwnMemberPost ? "" : (elBdDelPw ? elBdDelPw.value : "");
+      if (!isOwnMemberPost && !pw) {
+        if (elBdStatus) elBdStatus.textContent = "삭제할 글의 비밀번호를 입력하세요.";
+        return;
+      }
+      const { data: ok, error } = await supabaseClient.rpc("delete_board_post", {
+        p_id: boardState.currentPost.id,
+        p_password: pw,
+      });
+      if (error) {
+        if (elBdStatus) elBdStatus.textContent = error.message;
+        return;
+      }
+      if (!ok) {
+        if (elBdStatus) elBdStatus.textContent = "비밀번호가 일치하지 않습니다.";
+        return;
+      }
+      setBoardRightMode("empty");
+      await loadBoardPosts();
+    });
+  }
+
+  if (elBoardCmtForm) {
+    elBoardCmtForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!supabaseClient || !boardState.currentPost) return;
+      const isLoggedIn = Boolean(currentUser);
+      const author = isLoggedIn ? getCurrentUserIdName() : (elBcAuthor ? elBcAuthor.value.trim() : "");
+      const password = isLoggedIn ? "" : (elBcPassword ? elBcPassword.value : "");
+      const content = elBcContent ? elBcContent.value.trim() : "";
+      if (!content || (!isLoggedIn && (!author || !password))) {
+        if (elBcStatus) {
+          elBcStatus.textContent = isLoggedIn
+            ? "댓글 내용을 입력하세요."
+            : "닉네임, 비밀번호, 댓글 내용을 입력하세요.";
+        }
+        return;
+      }
+      if (elBcStatus) elBcStatus.textContent = "";
+      const { error } = await supabaseClient.rpc("create_board_comment", {
+        p_post_id: boardState.currentPost.id,
+        p_author: author,
+        p_password: password,
+        p_content: content,
+      });
+      if (error) {
+        if (elBcStatus) elBcStatus.textContent = error.message;
+        return;
+      }
+      if (!isLoggedIn) {
+        try { localStorage.setItem(BOARD_NICK_KEY, author); } catch (_) {}
+      }
+      if (elBcContent) elBcContent.value = "";
+      if (elBcPassword) elBcPassword.value = "";
+      await openBoardPost(boardState.currentPost.id);
+    });
+  }
+
+  if (elBdComments) {
+    elBdComments.addEventListener("click", async (e) => {
+      const btn = e.target.closest("button[data-cmt-del]");
+      if (!btn || !supabaseClient || !boardState.currentPost) return;
+      const cmtId = Number(btn.dataset.cmtDel);
+      const isMemberCmt = btn.dataset.cmtMember === "1";
+      let pw = "";
+      if (!isMemberCmt) {
+        pw = window.prompt("댓글 비밀번호를 입력하세요") || "";
+        if (!pw) return;
+      }
+      const { data: ok, error } = await supabaseClient.rpc("delete_board_comment", {
+        p_id: cmtId,
+        p_password: pw,
+      });
+      if (error) {
+        if (elBcStatus) elBcStatus.textContent = error.message;
+        return;
+      }
+      if (!ok) {
+        if (elBcStatus) elBcStatus.textContent = "비밀번호가 일치하지 않습니다.";
+        return;
+      }
+      await openBoardPost(boardState.currentPost.id);
+    });
+  }
 
   loadInitial();
 })();

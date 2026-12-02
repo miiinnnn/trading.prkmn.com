@@ -183,8 +183,9 @@ def update_from_databento() -> dict:
     merged.to_parquet(PARQUET_PATH, compression="zstd", index=True)
     print(f"Appended {len(append_df):,} new 1m bars -> total {len(merged):,} bars (end: {merged.index[-1]})")
 
-    # Regenerate static binary chunks & VA pattern index
+    # Regenerate static 1m chunks, HTF binary files, & VA pattern index
     subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "export_static_chunks.py")], check=True)
+    subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "export_htf.py")], check=True)
     subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "build_va_patterns.py")], check=True)
 
     return {

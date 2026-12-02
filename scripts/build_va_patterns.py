@@ -20,15 +20,114 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from build_va_retest_index import compute_session_va, find_chunk_idx
-
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 PARQUET_PATH = ROOT_DIR / "data" / "processed" / "nq_1m_continuous.parquet"
 MANIFEST_PATH = ROOT_DIR / "public" / "data" / "manifest.json"
 OUT_PATH = ROOT_DIR / "public" / "data" / "va_patterns.json"
 
+SVP_ROWS = 100
 MIN_SESSION_BARS = 1000
+
+
+def compute_session_va(lows: np.ndarray, highs: np.ndarray, vols: np.ndarray) -> tuple[float, float, float]:
+    """Compute exact 100-row, 70% Value Area (VAL, POC, VAH) matching the frontend SVP."""
+    min_p = float(lows.min())
+    max_p = float(highs.max())
+    if max_p <= min_p:
+        return min_p, min_p, max_p
+
+    row_h = (max_p - min_p) / SVP_ROWS
+    bins = np.zeros(SVP_ROWS, dtype=np.float64)
+
+    for lo, hi, v in zip(lows, highs, vols):
+        if v <= 0:
+            continue
+        if hi <= lo:
+            r = max(0, min(SVP_ROWS - 1, int((lo - min_p) / row_h)))
+            bins[r] += v
+        else:
+            r0 = max(0, min(SVP_ROWS - 1, int((lo - min_p) / row_h)))
+            r1 = max(0, min(SVP_ROWS - 1, int((hi - min_p) / row_h)))
+            if r0 == r1:
+                bins[r0] += v
+            else:
+                span = hi - lo
+                for r in range(r0, r1 + 1):
+                    b_lo = min_p + r * row_h
+                    b_hi = b_lo + row_h
+                    ov = min(hi, b_hi) - max(lo, b_lo)
+                    if ov > 0:
+                        bins[r] += v * (ov / span)
+
+    tot = bins.sum()
+    if tot <= 0:
+        return min_p, (min_p + max_p) * 0.5, max_p
+
+    poc_idx = int(np.argmax(bins))
+    target = tot * 0.70
+    va_lo = poc_idx
+    va_hi = poc_idx
+    acc = bins[poc_idx]
+
+    while acc < target and (va_lo > 0 or va_hi < SVP_ROWS - 1):
+        up1 = bins[va_hi + 1] if va_hi + 1 < SVP_ROWS else 0.0
+        up2 = bins[va_hi + 2] if va_hi + 2 < SVP_ROWS else 0.0
+        dn1 = bins[va_lo - 1] if va_lo - 1 >= 0 else 0.0
+        dn2 = bins[va_lo - 2] if va_lo - 2 >= 0 else 0.0
+        can_up = va_hi < SVP_ROWS - 1
+        can_dn = va_lo > 0
+        if can_up and (not can_dn or (up1 + up2) >= (dn1 + dn2)):
+            if va_hi + 1 < SVP_ROWS:
+                va_hi += 1
+                acc += bins[va_hi]
+            if acc < target and va_hi + 1 < SVP_ROWS:
+                va_hi += 1
+                acc += bins[va_hi]
+        elif can_dn:
+            if va_lo - 1 >= 0:
+                va_lo -= 1
+                acc += bins[va_lo]
+            if acc < target and va_lo - 1 >= 0:
+                va_lo -= 1
+                acc += bins[va_lo]
+        else:
+            break
+
+    val_p = round(min_p + va_lo * row_h, 2)
+    poc_p = round(min_p + (poc_idx + 0.5) * row_h, 2)
+    vah_p = round(min_p + (va_hi + 1.0) * row_h, 2)
+    return val_p, poc_p, vah_p
+
+
+def find_chunk_idx(chunks: list[dict], ts: int) -> int:
+    for i, c in enumerate(chunks):
+        if c["start"] <= ts <= c["end"]:
+            return i
+    return max(0, len(chunks) - 1)
+
+SESSION_DEFS = (
+    ("asia", 20 * 60, 24 * 60),
+    ("london", 2 * 60, 5 * 60),
+    ("ny_am", 9 * 60 + 30, 11 * 60),
+    ("ny_pm", 13 * 60, 16 * 60 + 30),
+)
+
+
+def classify_nearest_session(et_minutes: int) -> str:
+    best_id = SESSION_DEFS[0][0]
+    best_dist = 10**9
+    for sid, start_m, end_m in SESSION_DEFS:
+        if start_m <= et_minutes < end_m:
+            return sid
+        d_start = min(abs(et_minutes - start_m), 1440 - abs(et_minutes - start_m))
+        end_norm = end_m % 1440
+        d_end = min(abs(et_minutes - end_norm), 1440 - abs(et_minutes - end_norm))
+        d = min(d_start, d_end)
+        if d < best_dist:
+            best_dist = d
+            best_id = sid
+    return best_id
 
 
 def main() -> None:
@@ -41,6 +140,7 @@ def main() -> None:
     ts_et = df.index.tz_convert("America/New_York")
     shifted = ts_et + pd.Timedelta(hours=6)
     df["trade_date"] = shifted.strftime("%Y-%m-%d")
+    df["et_min"] = (ts_et.hour * 60 + ts_et.minute).astype(np.int32)
 
     sessions = []
     for trade_date, grp in df.groupby("trade_date", sort=True):
@@ -52,11 +152,13 @@ def main() -> None:
         closes = grp["close"].to_numpy(dtype=np.float64)
         vols = grp["volume"].to_numpy(dtype=np.float64)
         times = grp["time"].to_numpy(dtype=np.int64)
+        et_mins = grp["et_min"].to_numpy(dtype=np.int32)
         val_p, poc_p, vah_p = compute_session_va(lows, highs, vols)
         sessions.append(
             {
                 "date": str(trade_date),
                 "times": times,
+                "et_mins": et_mins,
                 "opens": opens,
                 "highs": highs,
                 "lows": lows,
@@ -141,6 +243,20 @@ def main() -> None:
             for h in raw_hits
         ]
 
+        # First 1m bar closing outside previous day's Value Area (close > VAH or close < VAL)
+        closes_arr = curr["closes"]
+        et_mins_arr = curr["et_mins"]
+        out_idx = np.flatnonzero((closes_arr > prev["vah"]) | (closes_arr < prev["val"]))
+        if len(out_idx) > 0:
+            fi = int(out_idx[0])
+            out_sess = classify_nearest_session(int(et_mins_arr[fi]))
+            out_dir = "above" if closes_arr[fi] > prev["vah"] else "below"
+            out_ts = int(times[fi])
+        else:
+            out_sess = "none"
+            out_dir = None
+            out_ts = None
+
         days_out.append(
             {
                 "date": curr["date"],
@@ -149,6 +265,9 @@ def main() -> None:
                 "pat": pattern,
                 "openZone": open_zone,
                 "closeZone": close_zone,
+                "outSess": out_sess,
+                "outDir": out_dir,
+                "outTs": out_ts,
                 "ret": ret_pct,
                 "rng": rng_pct,
                 "vah": prev["vah"],

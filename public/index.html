@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>trading with PRKMN</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=30" />
+  <link rel="stylesheet" href="/styles.css?v=54" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -60,6 +60,14 @@
             </svg>
           </button>
 
+          <button id="nav-board" class="side-btn" type="button" title="Board">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M21 14a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z" />
+              <line x1="8" y1="9" x2="16" y2="9" />
+              <line x1="8" y1="12.5" x2="13.5" y2="12.5" />
+            </svg>
+          </button>
+
           <button id="nav-option" class="side-btn" type="button" title="Option">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3" />
@@ -105,14 +113,23 @@
                   <button class="mfilter-btn" type="button" data-cz="inside">VA 안</button>
                   <button class="mfilter-btn" type="button" data-cz="below">VAL 아래</button>
                 </div>
+                <div class="mfilter-row" id="pat-out-group">
+                  <span class="mfilter-label">이탈</span>
+                  <button class="mfilter-btn active" type="button" data-os="all">전체</button>
+                  <button class="mfilter-btn" type="button" data-os="asia">Asia</button>
+                  <button class="mfilter-btn" type="button" data-os="london">London</button>
+                  <button class="mfilter-btn" type="button" data-os="ny_am">NY AM</button>
+                  <button class="mfilter-btn" type="button" data-os="ny_pm">NY PM</button>
+                  <button class="mfilter-btn" type="button" data-os="none">없음</button>
+                </div>
               </div>
 
               <div class="list-wrap">
                 <div class="list-head pat-cols">
                   <span>날짜</span>
                   <span>패턴</span>
-                  <span class="align-c">시가</span>
-                  <span class="align-r">종가</span>
+                  <span>시가</span>
+                  <span>종가</span>
                 </div>
                 <div id="search-results" class="result-list">
                   <div class="empty-state">불러오는 중…</div>
@@ -120,88 +137,122 @@
               </div>
             </div>
 
-            <!-- Trades Panel Shell -->
+            <!-- Trades Panel (Chart-linked Trading Journal) -->
             <div id="panel-trades" class="panel-view hidden">
               <div class="panel-top">
                 <span class="panel-heading">Trades</span>
-                <button id="btn-new-trade" class="primary-btn" type="button">+ 기록</button>
+                <div class="panel-top-right">
+                  <button id="btn-export-trades" class="ghost-btn" type="button" title="JSON 백업">내보내기</button>
+                  <button id="btn-import-trades" class="ghost-btn" type="button" title="JSON 불러오기">불러오기</button>
+                  <input id="input-import-trades" type="file" accept="application/json" class="hidden" />
+                  <button id="btn-new-trade" class="primary-btn" type="button">+ 기록</button>
+                </div>
               </div>
 
-              <div class="stat-strip stat-4">
+              <div class="minimal-filters">
+                <div class="mfilter-row" id="trades-res-group">
+                  <button class="mfilter-btn active" type="button" data-res="all">전체</button>
+                  <button class="mfilter-btn" type="button" data-res="win">수익</button>
+                  <button class="mfilter-btn" type="button" data-res="loss">손실</button>
+                </div>
+                <div class="mfilter-row" id="trades-sess-group">
+                  <button class="mfilter-btn active" type="button" data-sess="all">전체</button>
+                  <button class="mfilter-btn" type="button" data-sess="asia">Asia</button>
+                  <button class="mfilter-btn" type="button" data-sess="london">London</button>
+                  <button class="mfilter-btn" type="button" data-sess="ny_am">NY AM</button>
+                  <button class="mfilter-btn" type="button" data-sess="ny_pm">NY PM</button>
+                </div>
+              </div>
+
+              <div class="stat-strip stat-trades">
                 <div class="stat-cell">
-                  <span class="stat-label">총 매매</span>
-                  <span class="stat-val">0</span>
+                  <span class="stat-label">매매 수</span>
+                  <span id="tr-stat-cnt" class="stat-val">0</span>
                 </div>
                 <div class="stat-cell">
                   <span class="stat-label">승률</span>
-                  <span class="stat-val">—</span>
+                  <span id="tr-stat-win" class="stat-val">—</span>
                 </div>
                 <div class="stat-cell">
-                  <span class="stat-label">누적 손익</span>
-                  <span class="stat-val">—</span>
+                  <span class="stat-label">평균 손익비</span>
+                  <span id="tr-stat-rr" class="stat-val">—</span>
                 </div>
                 <div class="stat-cell">
-                  <span class="stat-label">평균 RR</span>
-                  <span class="stat-val">—</span>
+                  <span class="stat-label">평균 MFE / MAE</span>
+                  <span id="tr-stat-mfe" class="stat-val">—</span>
+                </div>
+                <div class="stat-cell">
+                  <span class="stat-label">Long / Short 승률</span>
+                  <span id="tr-stat-ls" class="stat-val">—</span>
+                </div>
+                <div class="stat-cell">
+                  <span class="stat-label">평균 보유</span>
+                  <span id="tr-stat-dur" class="stat-val">—</span>
+                </div>
+                <div class="stat-cell">
+                  <span class="stat-label">최대 연승 / 연패</span>
+                  <span id="tr-stat-streak" class="stat-val">—</span>
+                </div>
+                <div class="stat-cell">
+                  <span class="stat-label">프로핏 팩터</span>
+                  <span id="tr-stat-pf" class="stat-val">—</span>
                 </div>
               </div>
 
-              <form id="trade-form" class="trade-form hidden" novalidate>
-                <div class="trade-form-grid">
-                  <label class="field">
-                    <span class="field-label">방향</span>
-                    <select class="field-input">
-                      <option value="long">Long</option>
-                      <option value="short">Short</option>
-                    </select>
-                  </label>
-                  <label class="field">
-                    <span class="field-label">세션</span>
-                    <select class="field-input">
-                      <option value="asia">Asia</option>
-                      <option value="london">London</option>
-                      <option value="ny_am" selected>NY AM</option>
-                      <option value="ny_pm">NY PM</option>
-                    </select>
-                  </label>
-                  <label class="field">
-                    <span class="field-label">진입가</span>
-                    <input class="field-input mono" type="text" placeholder="28,500.00" />
-                  </label>
-                  <label class="field">
-                    <span class="field-label">청산가</span>
-                    <input class="field-input mono" type="text" placeholder="28,540.00" />
-                  </label>
-                  <label class="field">
-                    <span class="field-label">계약 수</span>
-                    <input class="field-input mono" type="number" min="1" value="1" />
-                  </label>
+              <form id="trade-form" class="trade-form hidden" autocomplete="off" novalidate>
+                <div class="pick-banner">
+                  <span id="trade-pick-hint" class="pick-hint">1/2 · 차트에서 진입 위치를 클릭하세요</span>
+                  <div class="pick-actions">
+                    <div class="seg-group" id="tf-side-group">
+                      <button class="seg-btn active" type="button" data-side="long">Long</button>
+                      <button class="seg-btn" type="button" data-side="short">Short</button>
+                    </div>
+                    <button id="btn-repick-trade" class="ghost-btn" type="button">다시 찍기</button>
+                  </div>
                 </div>
-                <label class="field">
-                  <span class="field-label">메모</span>
-                  <textarea class="field-textarea" rows="2" placeholder="진입 근거 및 복기 메모"></textarea>
-                </label>
+
+                <div class="trade-auto-meta mono" id="tf-auto-meta">
+                  <span>세션: —</span>
+                  <span>1h EMA: —</span>
+                  <span>보유: —</span>
+                  <span>MFE/MAE: —</span>
+                </div>
+
+                <div class="trade-tags-row" id="tf-tags-group">
+                  <button class="mfilter-btn tag-chip" type="button" data-tag="VAH 리테스트">VAH 리테스트</button>
+                  <button class="mfilter-btn tag-chip" type="button" data-tag="VAL 리테스트">VAL 리테스트</button>
+                  <button class="mfilter-btn tag-chip" type="button" data-tag="POC 지지/저항">POC 지지/저항</button>
+                  <button class="mfilter-btn tag-chip" type="button" data-tag="EMA 돌파">EMA 돌파</button>
+                  <button class="mfilter-btn tag-chip" type="button" data-tag="추격매수">추격매수</button>
+                  <button class="mfilter-btn tag-chip" type="button" data-tag="조기익절">조기익절</button>
+                  <button class="mfilter-btn tag-chip" type="button" data-tag="뇌동">뇌동</button>
+                </div>
+
+                <textarea id="tf-memo" class="field-textarea" rows="2" autocomplete="off" placeholder="메모 (선택)"></textarea>
+
                 <div class="trade-form-actions">
                   <button id="btn-cancel-trade" class="ghost-btn" type="button">취소</button>
-                  <button class="primary-btn" type="submit">저장</button>
+                  <button id="btn-save-trade" class="primary-btn" type="submit">저장</button>
                 </div>
               </form>
 
               <div class="list-wrap">
                 <div class="list-head trades-cols">
-                  <span>날짜</span>
+                  <span>진입 시각</span>
                   <span>방향</span>
                   <span>세션</span>
-                  <span class="align-r">진입</span>
-                  <span class="align-r">청산</span>
-                  <span class="align-r">손익</span>
+                  <span>보유</span>
+                  <span>태그</span>
                   <span>메모</span>
+                  <span></span>
                 </div>
-                <div class="empty-state">기록된 매매가 없습니다.</div>
+                <div id="trades-list" class="result-list">
+                  <div class="empty-state">기록된 매매가 없습니다.</div>
+                </div>
               </div>
             </div>
 
-            <!-- News Panel (Level 3 High Impact Today & Upcoming) -->
+            <!-- News Panel -->
             <div id="panel-news" class="panel-view hidden">
               <div class="panel-top">
                 <span class="panel-heading">News</span>
@@ -209,6 +260,84 @@
 
               <div id="news-list" class="news-list">
                 <div class="empty-state">뉴스 일정을 불러오는 중…</div>
+              </div>
+            </div>
+
+            <!-- Board Panel (2-Column Master-Detail Free Board) -->
+            <div id="panel-board" class="panel-view hidden">
+              <div class="board-layout">
+                <!-- 1단: 글 목록 (좁은 컬럼) -->
+                <div class="board-pane-list">
+                  <div class="panel-top">
+                    <span class="panel-heading">Board</span>
+                    <button id="btn-new-post" class="primary-btn" type="button">+ 글쓰기</button>
+                  </div>
+                  <input id="board-search" class="field-input board-search-input" type="text" autocomplete="off" placeholder="제목 · 내용 · 작성자 검색" />
+                  <div id="board-list" class="result-list">
+                    <div class="empty-state">게시글을 불러오는 중…</div>
+                  </div>
+                </div>
+
+                <!-- 2단: 평소엔 접혀있다가 글 클릭 또는 + 글쓰기 시 펼쳐짐 -->
+                <div id="board-pane-main" class="board-pane-main collapsed">
+                  <!-- Write Post Form -->
+                  <form id="board-write-form" class="board-write-form hidden" autocomplete="off" novalidate>
+                    <div class="board-pane-head">
+                      <span class="panel-heading">새 글 작성</span>
+                      <button id="btn-board-close-write" class="modal-close" type="button" aria-label="닫기">&times;</button>
+                    </div>
+                    <div class="board-form-row">
+                      <input id="bf-author" class="field-input" type="text" maxlength="20" autocomplete="off" placeholder="닉네임" />
+                      <input id="bf-password" class="field-input" type="password" maxlength="32" autocomplete="new-password" placeholder="비밀번호 (삭제용)" />
+                    </div>
+                    <input id="bf-title" class="field-input" type="text" maxlength="120" autocomplete="off" placeholder="제목" />
+                    <textarea id="bf-content" class="field-textarea board-write-textarea" rows="12" maxlength="5000" autocomplete="off" placeholder="내용을 입력하세요"></textarea>
+                    <div class="board-form-footer">
+                      <span id="bf-status" class="board-status"></span>
+                      <div class="trade-form-actions">
+                        <button id="btn-cancel-post" class="ghost-btn" type="button">취소</button>
+                        <button id="btn-submit-post" class="primary-btn" type="submit">등록</button>
+                      </div>
+                    </div>
+                  </form>
+
+                  <!-- Detail View -->
+                  <div id="board-detail-wrap" class="board-detail hidden">
+                    <div class="board-detail-bar">
+                      <h3 id="bd-title" class="board-article-title"></h3>
+                      <div class="board-del-inline">
+                        <input id="bd-del-pw" class="field-input board-pw-mini hidden" type="password" autocomplete="new-password" placeholder="비밀번호" />
+                        <button id="btn-board-del-post" class="ghost-btn" type="button">삭제</button>
+                        <button id="btn-board-close-detail" class="modal-close" type="button" aria-label="닫기">&times;</button>
+                      </div>
+                    </div>
+                    <div class="board-article-meta">
+                      <span id="bd-author"></span>
+                      <span class="clock-sep">·</span>
+                      <span id="bd-date" class="mono"></span>
+                    </div>
+                    <div id="bd-status" class="board-status"></div>
+                    <div class="board-article">
+                      <div id="bd-content" class="board-article-body"></div>
+                    </div>
+
+                    <div class="board-comments-section">
+                      <div class="board-comments-head">댓글 <span id="bd-cmt-cnt" class="mono">0</span></div>
+                      <div id="bd-comments" class="board-comments-list"></div>
+                      <form id="board-cmt-form" class="board-cmt-form" autocomplete="off" novalidate>
+                        <div class="board-form-row">
+                          <input id="bc-author" class="field-input" type="text" maxlength="20" autocomplete="off" placeholder="닉네임" />
+                          <input id="bc-password" class="field-input" type="password" maxlength="32" autocomplete="new-password" placeholder="비밀번호" />
+                        </div>
+                        <div class="board-cmt-input-row">
+                          <input id="bc-content" class="field-input" type="text" maxlength="1000" autocomplete="off" placeholder="댓글을 입력하세요" />
+                          <button class="primary-btn" type="submit">등록</button>
+                        </div>
+                        <span id="bc-status" class="board-status"></span>
+                      </form>
+                    </div>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -223,7 +352,12 @@
                   <span class="option-label">최신 데이터</span>
                   <span id="opt-last-date" class="option-val mono">—</span>
                 </div>
+                <div id="opt-account-row" class="option-row hidden">
+                  <span class="option-label">계정 (<span id="opt-user-id" class="mono"></span>)</span>
+                  <button id="btn-delete-account" class="ghost-btn danger-btn" type="button">회원탈퇴</button>
+                </div>
               </div>
+              <p id="opt-account-status" class="opt-status"></p>
             </div>
           </div>
         </section>
@@ -232,6 +366,17 @@
 
     <footer class="bottom-bar">
       <div class="bottom-controls">
+        <div id="tf-group" class="tf-group">
+          <button class="toggle-btn tf-btn active" type="button" data-tf="1m">1m</button>
+          <button class="toggle-btn tf-btn" type="button" data-tf="5m">5m</button>
+          <button class="toggle-btn tf-btn" type="button" data-tf="15m">15m</button>
+          <button class="toggle-btn tf-btn" type="button" data-tf="1h">1h</button>
+          <button class="toggle-btn tf-btn" type="button" data-tf="4h">4h</button>
+          <button class="toggle-btn tf-btn" type="button" data-tf="1d">1d</button>
+          <button class="toggle-btn tf-btn" type="button" data-tf="1w">1w</button>
+          <button class="toggle-btn tf-btn" type="button" data-tf="1M">1M</button>
+        </div>
+        <span class="bottom-divider"></span>
         <button id="toggle-ema" class="toggle-btn active" type="button">EMA</button>
         <button id="toggle-svp" class="toggle-btn active" type="button">SVP</button>
         <button id="toggle-session" class="toggle-btn active" type="button">Session</button>
@@ -240,24 +385,27 @@
     </footer>
   </div>
 
-  <!-- Minimal Login Modal Shell -->
+  <!-- Minimal Login / Signup Modal -->
   <div id="login-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="login-modal-title">
     <div class="modal-card">
       <div class="modal-header">
-        <h2 id="login-modal-title" class="modal-title">로그인</h2>
+        <div class="auth-tabs" id="auth-mode-tabs">
+          <button class="auth-tab active" type="button" data-mode="login" id="login-modal-title">로그인</button>
+          <button class="auth-tab" type="button" data-mode="signup">회원가입</button>
+        </div>
         <button id="login-close" class="modal-close" type="button" aria-label="닫기">&times;</button>
       </div>
-      <form id="login-form" class="modal-form" novalidate>
+      <form id="login-form" class="modal-form" autocomplete="off" novalidate>
         <label class="field">
-          <span class="field-label">이메일</span>
-          <input id="login-email" class="field-input" type="email" autocomplete="username" placeholder="name@example.com" />
+          <span class="field-label">아이디</span>
+          <input id="login-email" class="field-input" type="text" maxlength="20" autocomplete="off" placeholder="아이디 입력 (2~20자)" />
         </label>
         <label class="field">
           <span class="field-label">비밀번호</span>
-          <input id="login-password" class="field-input" type="password" autocomplete="current-password" placeholder="••••••••" />
+          <input id="login-password" class="field-input" type="password" autocomplete="new-password" placeholder="6자 이상" />
         </label>
         <p id="login-status" class="modal-status"></p>
-        <button class="modal-submit" type="submit">로그인</button>
+        <button id="login-submit-btn" class="modal-submit" type="submit">로그인</button>
       </form>
     </div>
   </div>
@@ -270,6 +418,8 @@
     </button>
   </div>
 
-  <script src="/app.js?v=37"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="/config.js?v=2"></script>
+  <script src="/app.js?v=64"></script>
 </body>
 </html>
