@@ -23,7 +23,39 @@ create table if not exists public.board_comments (
 
 -- Safe migrations if tables already exist
 alter table public.board_posts add column if not exists user_id uuid references auth.users(id) on delete set null;
+alter table public.board_posts add column if not exists images text[] not null default '{}';
 alter table public.board_comments add column if not exists user_id uuid references auth.users(id) on delete set null;
+
+-- Allow empty text content if at least one image is attached
+alter table public.board_posts drop constraint if exists board_posts_content_check;
+alter table public.board_posts add constraint board_posts_content_check
+  check (char_length(trim(content)) between 0 and 5000);
+
+-- Public Storage bucket for pasted board images (max 5MB, image MIME types only)
+insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
+values (
+  'board-images',
+  'board-images',
+  true,
+  5242880,
+  array['image/png', 'image/jpeg', 'image/webp', 'image/gif']
+)
+on conflict (id) do update
+set public = excluded.public,
+    file_size_limit = excluded.file_size_limit,
+    allowed_mime_types = excluded.allowed_mime_types;
+
+drop policy if exists "Public can view board images" on storage.objects;
+create policy "Public can view board images"
+  on storage.objects for select
+  to anon, authenticated
+  using (bucket_id = 'board-images');
+
+drop policy if exists "Anyone can upload board images" on storage.objects;
+create policy "Anyone can upload board images"
+  on storage.objects for insert
+  to anon, authenticated
+  with check (bucket_id = 'board-images');
 
 create index if not exists idx_board_posts_created on public.board_posts (created_at desc);
 create index if not exists idx_board_comments_post on public.board_comments (post_id, created_at asc);
@@ -44,6 +76,7 @@ select
   p.author,
   p.title,
   p.content,
+  p.images,
   p.created_at,
   (select count(*)::int from public.board_comments c where c.post_id = p.id) as comment_count
 from public.board_posts p;
@@ -65,11 +98,13 @@ grant select on public.board_posts_public to anon, authenticated;
 grant select on public.board_comments_public to anon, authenticated;
 
 -- Create post: if logged in, server forces author = user's ID and sets user_id = auth.uid()
+drop function if exists public.create_board_post(text, text, text, text);
 create or replace function public.create_board_post(
   p_author text,
   p_password text,
   p_title text,
-  p_content text
+  p_content text,
+  p_images text[] default '{}'
 ) returns bigint
 language plpgsql
 security definer
@@ -80,12 +115,16 @@ declare
   uid uuid := auth.uid();
   final_author text;
   final_hash text;
+  clean_imgs text[] := coalesce(p_images, '{}');
 begin
   if char_length(trim(coalesce(p_title, ''))) < 1 then
     raise exception '제목을 입력해주세요.';
   end if;
-  if char_length(trim(coalesce(p_content, ''))) < 1 then
-    raise exception '내용을 입력해주세요.';
+  if char_length(trim(coalesce(p_content, ''))) < 1 and coalesce(array_length(clean_imgs, 1), 0) = 0 then
+    raise exception '내용 또는 이미지를 입력해주세요.';
+  end if;
+  if coalesce(array_length(clean_imgs, 1), 0) > 5 then
+    raise exception '이미지는 최대 5장까지 첨부할 수 있습니다.';
   end if;
 
   if uid is not null then
@@ -105,17 +144,65 @@ begin
     final_hash := encode(sha256(convert_to(p_password, 'utf8')), 'hex');
   end if;
 
-  insert into public.board_posts (user_id, author, pw_hash, title, content)
+  insert into public.board_posts (user_id, author, pw_hash, title, content, images)
   values (
     uid,
     final_author,
     final_hash,
     left(trim(p_title), 120),
-    left(trim(p_content), 5000)
+    left(trim(coalesce(p_content, '')), 5000),
+    clean_imgs
   )
   returning id into new_id;
 
   return new_id;
+end;
+$$;
+
+-- Update post: member can edit own post without password; anonymous needs matching password
+create or replace function public.update_board_post(
+  p_id bigint,
+  p_password text default '',
+  p_title text default '',
+  p_content text default '',
+  p_images text[] default '{}'
+) returns boolean
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  updated_count int;
+  uid uuid := auth.uid();
+  clean_imgs text[] := coalesce(p_images, '{}');
+begin
+  if char_length(trim(coalesce(p_title, ''))) < 1 then
+    raise exception '제목을 입력해주세요.';
+  end if;
+  if char_length(trim(coalesce(p_content, ''))) < 1 and coalesce(array_length(clean_imgs, 1), 0) = 0 then
+    raise exception '내용 또는 이미지를 입력해주세요.';
+  end if;
+  if coalesce(array_length(clean_imgs, 1), 0) > 5 then
+    raise exception '이미지는 최대 5장까지 첨부할 수 있습니다.';
+  end if;
+
+  update public.board_posts
+  set
+    title = left(trim(p_title), 120),
+    content = left(trim(coalesce(p_content, '')), 5000),
+    images = clean_imgs
+  where id = p_id
+    and (
+      (uid is not null and user_id = uid)
+      or (
+        user_id is null
+        and pw_hash <> ''
+        and pw_hash = encode(sha256(convert_to(coalesce(p_password, ''), 'utf8')), 'hex')
+      )
+    );
+
+  get diagnostics updated_count = row_count;
+  return updated_count > 0;
 end;
 $$;
 
@@ -227,7 +314,8 @@ begin
 end;
 $$;
 
-grant execute on function public.create_board_post(text, text, text, text) to anon, authenticated;
+grant execute on function public.create_board_post(text, text, text, text, text[]) to anon, authenticated;
+grant execute on function public.update_board_post(bigint, text, text, text, text[]) to anon, authenticated;
 grant execute on function public.delete_board_post(bigint, text) to anon, authenticated;
 grant execute on function public.create_board_comment(bigint, text, text, text) to anon, authenticated;
 grant execute on function public.delete_board_comment(bigint, text) to anon, authenticated;

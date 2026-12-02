@@ -1039,7 +1039,150 @@
     }
   }
 
-  // Attach in back-to-front order: Session Boxes -> Day Separator -> Session Volume Profile -> VA Pattern -> Trade Overlay
+  // 6. Chart-Anchored Freehand Brush & Emoji Sticker Primitive
+  class DrawingOverlayPrimitive {
+    constructor() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+      this._candles = [];
+      this._strokes = [];
+      this._emojis = [];
+    }
+
+    attached({ chart: c, series: s, requestUpdate }) {
+      this._chart = c;
+      this._series = s;
+      this._requestUpdate = requestUpdate;
+    }
+
+    detached() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+    }
+
+    setCandles(candles) {
+      this._candles = candles;
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    setDrawings(strokes, emojis) {
+      this._strokes = strokes;
+      this._emojis = emojis;
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    requestRedraw() {
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    _tsToFracIdx(ts) {
+      const c = this._candles;
+      const n = c.length;
+      if (n < 2) return null;
+      const dtLast = Math.max(1, c[n - 1].time - c[n - 2].time);
+      if (ts <= c[0].time) {
+        const dtFirst = Math.max(1, c[1].time - c[0].time);
+        return (ts - c[0].time) / dtFirst;
+      }
+      if (ts >= c[n - 1].time) {
+        return n - 1 + (ts - c[n - 1].time) / dtLast;
+      }
+      let lo = 0;
+      let hi = n - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (c[mid].time <= ts) lo = mid;
+        else hi = mid;
+      }
+      const span = Math.max(1, c[hi].time - c[lo].time);
+      return lo + (ts - c[lo].time) / span;
+    }
+
+    paneViews() {
+      const self = this;
+      return [
+        {
+          zOrder: () => "top",
+          renderer: () => ({
+            draw(target) {
+              if (!self._chart || !self._series || self._candles.length < 2) return;
+              if (self._strokes.length === 0 && self._emojis.length === 0) return;
+
+              const timeScale = self._chart.timeScale();
+              const logicalRange = timeScale.getVisibleLogicalRange();
+              if (!logicalRange) return;
+              const idxToCssX = buildIndexToCssX(timeScale, logicalRange, self._candles);
+              if (!idxToCssX) return;
+
+              target.useBitmapCoordinateSpace((scope) => {
+                const ctx = scope.context;
+                const hRatio = scope.horizontalPixelRatio;
+                const vRatio = scope.verticalPixelRatio;
+
+                ctx.save();
+                ctx.lineCap = "round";
+                ctx.lineJoin = "round";
+
+                for (let s = 0; s < self._strokes.length; s++) {
+                  const st = self._strokes[s];
+                  const pts = st.points;
+                  if (!pts || pts.length === 0) continue;
+                  ctx.strokeStyle = st.color || "#e5ece7";
+                  ctx.lineWidth = (st.width || 2) * hRatio;
+                  ctx.beginPath();
+                  let started = false;
+                  for (let i = 0; i < pts.length; i++) {
+                    const fIdx = self._tsToFracIdx(pts[i].ts);
+                    if (fIdx === null) continue;
+                    const yCss = self._series.priceToCoordinate(pts[i].price);
+                    if (yCss === null) continue;
+                    const x = idxToCssX(fIdx) * hRatio;
+                    const y = yCss * vRatio;
+                    if (!started) {
+                      ctx.moveTo(x, y);
+                      started = true;
+                    } else {
+                      ctx.lineTo(x, y);
+                    }
+                  }
+                  if (started) {
+                    if (pts.length === 1) {
+                      const fIdx = self._tsToFracIdx(pts[0].ts);
+                      const yCss = self._series.priceToCoordinate(pts[0].price);
+                      if (fIdx !== null && yCss !== null) {
+                        ctx.lineTo(idxToCssX(fIdx) * hRatio + 0.5, yCss * vRatio);
+                      }
+                    }
+                    ctx.stroke();
+                  }
+                }
+
+                if (self._emojis.length > 0) {
+                  ctx.textAlign = "center";
+                  ctx.textBaseline = "middle";
+                  ctx.font = `${Math.round(21 * vRatio)}px "Segoe UI Emoji", "Apple Color Emoji", "Noto Color Emoji", sans-serif`;
+                  for (let i = 0; i < self._emojis.length; i++) {
+                    const em = self._emojis[i];
+                    const fIdx = self._tsToFracIdx(em.ts);
+                    if (fIdx === null) continue;
+                    const yCss = self._series.priceToCoordinate(em.price);
+                    if (yCss === null) continue;
+                    ctx.fillText(em.char, idxToCssX(fIdx) * hRatio, yCss * vRatio);
+                  }
+                }
+
+                ctx.restore();
+              });
+            },
+          }),
+        },
+      ];
+    }
+  }
+
+  // Attach in back-to-front order: Session Boxes -> Day Separator -> Session Volume Profile -> VA Pattern -> Trade Overlay -> Drawings
   const sessionBoxes = new SessionBoxPrimitive();
   candleSeries.attachPrimitive(sessionBoxes);
 
@@ -1054,6 +1197,9 @@
 
   const tradeOverlay = new TradeOverlayPrimitive();
   candleSeries.attachPrimitive(tradeOverlay);
+
+  const drawingOverlay = new DrawingOverlayPrimitive();
+  candleSeries.attachPrimitive(drawingOverlay);
 
   const resizeObserver = new ResizeObserver((entries) => {
     for (const entry of entries) {
@@ -1273,6 +1419,7 @@
     svpPrimitive.setCandles(allowIntraday ? state.candles : []);
     patternHighlight.setCandles(state.timeframe === "1m" ? state.candles : []);
     tradeOverlay.setCandles(allowIntraday ? state.candles : []);
+    drawingOverlay.setCandles(state.candles);
     syncOverlayVisibilityForTf();
   }
 
@@ -1333,49 +1480,22 @@
     }
   }
 
-  // Find the last fully completed CME daily session and frame it centered (80% width, 40% height via scaleMargins)
+  // Frame the latest ~320 1m bars (~5.5h) right up to the newest candle with clean right-side breathing room
   function focusLastCompletedSession() {
     const candles = state.candles;
     if (!candles || candles.length === 0) return;
 
-    // Group contiguous CME trading day segments
-    const segments = [];
-    let segStart = 0;
-    let curDay = getTradingDayKey(candles[0].time);
-    for (let i = 1; i < candles.length; i++) {
-      const day = getTradingDayKey(candles[i].time);
-      if (day !== curDay) {
-        segments.push({ start: segStart, end: i - 1, day: curDay });
-        segStart = i;
-        curDay = day;
-      }
-    }
-    segments.push({ start: segStart, end: candles.length - 1, day: curDay });
+    const n = candles.length;
+    const visibleBars = Math.min(n, 320);
+    const rightPad = Math.max(24, Math.round(visibleBars * 0.14));
 
-    // Pick the last segment that is a full completed session (>= 1000 1m bars and closed near 16:55+ ET)
-    let target = segments[segments.length - 1];
-    for (let i = segments.length - 1; i >= 0; i--) {
-      const seg = segments[i];
-      const count = seg.end - seg.start + 1;
-      const lastEtMin = getEtMinutes(candles[seg.end].time);
-      const isClosedNearEnd = lastEtMin >= 16 * 60 + 50 && lastEtMin <= 17 * 60 + 5;
-      const hasNextSession = i < segments.length - 1;
-      if (count >= 1000 && (hasNextSession || isClosedNearEnd)) {
-        target = seg;
-        break;
-      }
-    }
-
-    const len = target.end - target.start + 1;
-    // Session occupies 80% of horizontal width centered => 10% padding on each side (0.125 * len)
-    const pad = len * 0.125;
     chart.priceScale("right").applyOptions({
       autoScale: true,
-      scaleMargins: { top: 0.20, bottom: 0.20 },
+      scaleMargins: { top: 0.14, bottom: 0.14 },
     });
     chart.timeScale().setVisibleLogicalRange({
-      from: target.start - pad,
-      to: target.end + pad,
+      from: Math.max(0, n - visibleBars),
+      to: n - 1 + rightPad,
     });
   }
 
@@ -1405,9 +1525,16 @@
       state.adjCandles = allCandles;
       state.adjEmas = allEmas;
 
+      // Merge latest tail bars before first render so chart doesn't jump after 2.5s
+      await pollLatestBars(true);
+
       renderAllSeries();
       focusLastCompletedSession();
       updateLastDateLabel();
+
+      if (!autoPollTimer && !autoPollDisabled) {
+        autoPollTimer = setInterval(() => pollLatestBars(false), 60_000);
+      }
     } catch (err) {
       console.error("Failed to load initial chart data:", err);
     } finally {
@@ -1878,10 +2005,10 @@
   let autoPollDisabled = false;
   let pollingNow = false;
 
-  async function pollLatestBars() {
-    if (autoPollDisabled || pollingNow || state.loading || !state.manifest) return;
+  async function pollLatestBars(isBoot = false) {
+    if (autoPollDisabled || pollingNow || (!isBoot && state.loading) || !state.manifest) return;
     // Pause polling while browser tab is hidden to avoid unnecessary API usage
-    if (document.hidden) return;
+    if (!isBoot && document.hidden) return;
     // Only poll when viewing the latest loaded tail chunk
     if (state.loadedEndChunk < state.manifest.chunks.length - 1) return;
     if (state.adjCandles.length === 0) return;
@@ -1923,22 +2050,26 @@
 
         state.adjCandles.push(candle);
         state.adjEmas.push(emaPt);
-        // Latest contract has B-ADJ offset = 0, so adj and raw are identical
-        if (state.candles !== state.adjCandles) {
-          state.candles.push(candle);
-          state.emas.push(emaPt);
+        if (!isBoot && state.timeframe === "1m") {
+          if (state.candles !== state.adjCandles) {
+            state.candles.push(candle);
+            state.emas.push(emaPt);
+          }
+          candleSeries.update(candle);
+          emaSeries.update(emaPt);
         }
-
-        candleSeries.update(candle);
-        emaSeries.update(emaPt);
         appended = true;
       }
 
-      if (appended) {
-        sessionBoxes.setCandles(state.candles);
-        daySeparator.setCandles(state.candles);
-        svpPrimitive.setCandles(state.candles);
-        patternHighlight.setCandles(state.candles);
+      if (appended && !isBoot) {
+        if (state.timeframe === "1m") {
+          sessionBoxes.setCandles(state.candles);
+          daySeparator.setCandles(state.candles);
+          svpPrimitive.setCandles(state.candles);
+          patternHighlight.setCandles(state.candles);
+        } else if (INTRADAY_TFS.has(state.timeframe)) {
+          renderAllSeries();
+        }
         updateLastDateLabel();
       }
     } catch (_) {
@@ -1948,15 +2079,9 @@
     }
   }
 
-  // Trigger initial poll shortly after boot, then every 60s while tab is visible
-  setTimeout(() => {
-    pollLatestBars();
-    autoPollTimer = setInterval(pollLatestBars, 60_000);
-  }, 2500);
-
   // Immediately catch up missed bars when returning to the tab
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) pollLatestBars();
+    if (!document.hidden) pollLatestBars(false);
   });
 
   function setDrawerState(panelId) {
@@ -2061,16 +2186,16 @@
     el.className = "news-item" + (eta.passed ? " passed" : "");
 
     const vals = [];
-    if (ev.forecast) vals.push(`예측 ${ev.forecast}`);
-    if (ev.previous) vals.push(`이전 ${ev.previous}`);
+    if (ev.forecast) vals.push(`예측 ${escapeHtml(ev.forecast)}`);
+    if (ev.previous) vals.push(`이전 ${escapeHtml(ev.previous)}`);
 
     el.innerHTML = `
       <div class="news-item-top">
         <span class="news-time mono">${p.hour}:${p.minute}</span>
-        <span class="news-ccy${ev.country === "USD" ? " usd" : ""}">${ev.country}</span>
-        <span class="news-eta${eta.soon ? " soon" : ""}">${eta.text}</span>
+        <span class="news-ccy${ev.country === "USD" ? " usd" : ""}">${escapeHtml(ev.country)}</span>
+        <span class="news-eta${eta.soon ? " soon" : ""}">${escapeHtml(eta.text)}</span>
       </div>
-      <div class="news-title">${ev.title}</div>
+      <div class="news-title">${escapeHtml(ev.title)}</div>
       ${vals.length > 0 ? `<div class="news-vals mono">${vals.map((v) => `<span>${v}</span>`).join("")}</div>` : ""}
     `;
     return el;
@@ -2545,6 +2670,123 @@
     elCtxReset.addEventListener("click", () => {
       hideContextMenu();
       resetChartView();
+    });
+  }
+
+  // Go-to-Date Modal (Bottom bar button + Chart right-click menu)
+  const elBtnGotoDate = document.getElementById("btn-goto-date");
+  const elCtxGotoDate = document.getElementById("ctx-goto-date");
+  const elGotoModal = document.getElementById("goto-modal");
+  const elGotoClose = document.getElementById("goto-close");
+  const elGotoForm = document.getElementById("goto-form");
+  const elGotoInput = document.getElementById("goto-date-input");
+  const elGotoStatus = document.getElementById("goto-status");
+
+  function openGotoModal() {
+    if (!elGotoModal) return;
+    if (elGotoStatus) elGotoStatus.textContent = "";
+    if (elGotoInput && state.manifest) {
+      const minP = formatDateParts(state.manifest.start_time, "UTC");
+      const maxP = formatDateParts(state.manifest.end_time, "UTC");
+      elGotoInput.min = `${minP.year}-${minP.month}-${minP.day}`;
+      elGotoInput.max = `${maxP.year}-${maxP.month}-${maxP.day}`;
+      if (!elGotoInput.value) elGotoInput.value = elGotoInput.max;
+    }
+    elGotoModal.classList.remove("hidden");
+    if (elGotoInput) elGotoInput.focus();
+  }
+
+  function closeGotoModal() {
+    if (!elGotoModal) return;
+    elGotoModal.classList.add("hidden");
+  }
+
+  async function jumpToAnyDate(dateStr) {
+    if (!dateStr || !state.manifest) return false;
+    // Target NY RTH open (~14:30 UTC) of the chosen date for intraday, or 00:00 UTC for daily+
+    const targetSec = DATE_ONLY_TFS.has(state.timeframe)
+      ? Math.floor(new Date(`${dateStr}T00:00:00Z`).getTime() / 1000)
+      : Math.floor(new Date(`${dateStr}T14:30:00Z`).getTime() / 1000);
+    if (!Number.isFinite(targetSec)) return false;
+
+    if (INTRADAY_TFS.has(state.timeframe)) {
+      const chunks = state.manifest.chunks;
+      let targetChunk = chunks.length - 1;
+      for (let i = 0; i < chunks.length; i++) {
+        if (targetSec <= chunks[i].end) {
+          targetChunk = i;
+          break;
+        }
+      }
+      const c0 = Math.max(0, targetChunk - (state.timeframe === "15m" ? 1 : 0));
+      const c1 = Math.min(chunks.length - 1, targetChunk + 1);
+      const alreadyLoaded = c0 >= state.loadedStartChunk && c1 <= state.loadedEndChunk;
+      if (!alreadyLoaded) {
+        setLoading(true);
+        try {
+          let allCandles = [];
+          let allEmas = [];
+          for (let ci = c0; ci <= c1; ci++) {
+            const { candles, emas } = await fetchChunk(ci);
+            allCandles = allCandles.concat(candles);
+            allEmas = allEmas.concat(emas);
+          }
+          state.loadedStartChunk = c0;
+          state.loadedEndChunk = c1;
+          state.adjCandles = allCandles;
+          state.adjEmas = allEmas;
+          renderAllSeries();
+        } finally {
+          setLoading(false);
+        }
+      }
+    }
+
+    const candles = state.candles;
+    if (!candles || candles.length === 0) return false;
+
+    // Find first bar >= targetSec (snaps weekends/holidays to next trading session)
+    let hitIdx = candles.length - 1;
+    for (let i = 0; i < candles.length; i++) {
+      if (candles[i].time >= targetSec) {
+        hitIdx = i;
+        break;
+      }
+    }
+
+    const spanMap = { "1m": 320, "5m": 200, "15m": 160, "1h": 150, "4h": 140, "1d": 130, "1w": 120, "1M": 60 };
+    const span = Math.min(candles.length, spanMap[state.timeframe] || 160);
+    const half = span * 0.5;
+    chart.priceScale("right").applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.14, bottom: 0.14 },
+    });
+    chart.timeScale().setVisibleLogicalRange({
+      from: hitIdx - half,
+      to: hitIdx + half,
+    });
+    return true;
+  }
+
+  if (elBtnGotoDate) elBtnGotoDate.addEventListener("click", openGotoModal);
+  if (elCtxGotoDate) {
+    elCtxGotoDate.addEventListener("click", () => {
+      hideContextMenu();
+      openGotoModal();
+    });
+  }
+  if (elGotoClose) elGotoClose.addEventListener("click", closeGotoModal);
+  if (elGotoForm) {
+    elGotoForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const val = elGotoInput ? elGotoInput.value : "";
+      if (!val) {
+        if (elGotoStatus) elGotoStatus.textContent = "날짜를 선택해주세요.";
+        return;
+      }
+      const ok = await jumpToAnyDate(val);
+      if (ok) closeGotoModal();
+      else if (elGotoStatus) elGotoStatus.textContent = "해당 날짜의 데이터를 찾을 수 없습니다.";
     });
   }
 
@@ -3624,12 +3866,18 @@
     currentPost: null,
     comments: [],
     searchQuery: "",
+    draftImages: [],     // array of uploaded public image URLs (max 5)
+    uploadingImg: false,
+    editingPostId: null, // non-null when editing an existing post
+    editingIsMember: false,
   };
 
   const elBoardPaneMain = document.getElementById("board-pane-main");
   const elBoardSearch = document.getElementById("board-search");
   const elBoardList = document.getElementById("board-list");
   const elBoardWriteForm = document.getElementById("board-write-form");
+  const elBfHeading = document.getElementById("bf-heading");
+  const elBtnSubmitPost = document.getElementById("btn-submit-post");
   const elBtnNewPost = document.getElementById("btn-new-post");
   const elBtnCancelPost = document.getElementById("btn-cancel-post");
   const elBtnBoardCloseWrite = document.getElementById("btn-board-close-write");
@@ -3638,16 +3886,21 @@
   const elBfPassword = document.getElementById("bf-password");
   const elBfTitle = document.getElementById("bf-title");
   const elBfContent = document.getElementById("bf-content");
+  const elBfImagesPreview = document.getElementById("bf-images-preview");
+  const elBtnAttachImg = document.getElementById("btn-attach-img");
+  const elBfImgFile = document.getElementById("bf-img-file");
   const elBfStatus = document.getElementById("bf-status");
 
   const elBoardDetailWrap = document.getElementById("board-detail-wrap");
   const elBdDelPw = document.getElementById("bd-del-pw");
+  const elBtnBoardEditPost = document.getElementById("btn-board-edit-post");
   const elBtnBoardDelPost = document.getElementById("btn-board-del-post");
   const elBdStatus = document.getElementById("bd-status");
   const elBdTitle = document.getElementById("bd-title");
   const elBdAuthor = document.getElementById("bd-author");
   const elBdDate = document.getElementById("bd-date");
   const elBdContent = document.getElementById("bd-content");
+  const elBdImages = document.getElementById("bd-images");
   const elBdCmtCnt = document.getElementById("bd-cmt-cnt");
   const elBdComments = document.getElementById("bd-comments");
   const elBoardCmtForm = document.getElementById("board-cmt-form");
@@ -3716,8 +3969,9 @@
     }
     if (boardState.currentPost && elBtnBoardDelPost) {
       const p = boardState.currentPost;
-      const canDel = p.is_member ? Boolean(currentUser && currentUser.id === p.user_id) : true;
-      elBtnBoardDelPost.classList.toggle("hidden", !canDel);
+      const canModify = p.is_member ? Boolean(currentUser && currentUser.id === p.user_id) : true;
+      elBtnBoardDelPost.classList.toggle("hidden", !canModify);
+      if (elBtnBoardEditPost) elBtnBoardEditPost.classList.toggle("hidden", !canModify);
       if (elBdDelPw) elBdDelPw.classList.add("hidden");
     }
     if (boardState.currentPost) renderBoardComments();
@@ -3836,7 +4090,22 @@
     if (elBdTitle) elBdTitle.textContent = post.title;
     if (elBdAuthor) elBdAuthor.innerHTML = renderAuthorBadgeHtml(post.author, post.is_member);
     if (elBdDate) elBdDate.textContent = formatBoardTime(post.created_at);
-    if (elBdContent) elBdContent.textContent = post.content;
+    if (elBdContent) {
+      elBdContent.textContent = post.content || "";
+      elBdContent.classList.toggle("hidden", !(post.content && post.content.trim()));
+    }
+    if (elBdImages) {
+      const imgs = Array.isArray(post.images) ? post.images.filter((u) => typeof u === "string" && u.startsWith("https://")) : [];
+      if (imgs.length > 0) {
+        elBdImages.innerHTML = imgs
+          .map((u) => `<img src="${escapeHtml(u)}" alt="첨부 이미지" loading="lazy" />`)
+          .join("");
+        elBdImages.classList.remove("hidden");
+      } else {
+        elBdImages.innerHTML = "";
+        elBdImages.classList.add("hidden");
+      }
+    }
 
     syncBoardAuthInputs();
     await refreshCurrentPostComments();
@@ -3869,10 +4138,188 @@
     }
   }, 15_000);
 
+  function renderDraftImagePreviews() {
+    if (!elBfImagesPreview) return;
+    if (boardState.draftImages.length === 0) {
+      elBfImagesPreview.innerHTML = "";
+      elBfImagesPreview.classList.add("hidden");
+      return;
+    }
+    elBfImagesPreview.classList.remove("hidden");
+    elBfImagesPreview.innerHTML = boardState.draftImages
+      .map(
+        (url, idx) => `
+          <div class="board-thumb">
+            <img src="${escapeHtml(url)}" alt="첨부 ${idx + 1}" />
+            <button class="board-thumb-del" type="button" data-img-idx="${idx}" title="삭제">&times;</button>
+          </div>`
+      )
+      .join("");
+  }
+
+  async function compressImageFile(file) {
+    if (file.type === "image/gif") return { blob: file, ext: "gif", contentType: "image/gif" };
+    return new Promise((resolve) => {
+      const img = new Image();
+      const objUrl = URL.createObjectURL(file);
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        const maxW = 1600;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        if (w > maxW) {
+          h = Math.round((h * maxW) / w);
+          w = maxW;
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, w, h);
+        canvas.toBlob(
+          (blob) => {
+            if (blob) resolve({ blob, ext: "webp", contentType: "image/webp" });
+            else resolve({ blob: file, ext: "png", contentType: file.type || "image/png" });
+          },
+          "image/webp",
+          0.86
+        );
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve({ blob: file, ext: "png", contentType: file.type || "image/png" });
+      };
+      img.src = objUrl;
+    });
+  }
+
+  async function uploadBoardImages(files) {
+    if (!supabaseClient || !files || files.length === 0) return;
+    const valid = [...files].filter((f) => f && f.type && f.type.startsWith("image/"));
+    if (valid.length === 0) return;
+
+    const remaining = 5 - boardState.draftImages.length;
+    if (remaining <= 0) {
+      if (elBfStatus) elBfStatus.textContent = "이미지는 최대 5장까지 첨부할 수 있습니다.";
+      return;
+    }
+
+    boardState.uploadingImg = true;
+    if (elBfStatus) elBfStatus.textContent = "이미지 업로드 중…";
+    try {
+      for (const file of valid.slice(0, remaining)) {
+        const { blob, ext, contentType } = await compressImageFile(file);
+        const name = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${ext}`;
+        const { error } = await supabaseClient.storage
+          .from("board-images")
+          .upload(name, blob, { contentType, upsert: false });
+        if (error) {
+          if (elBfStatus) elBfStatus.textContent = `이미지 업로드 실패: ${error.message}`;
+          return;
+        }
+        const { data } = supabaseClient.storage.from("board-images").getPublicUrl(name);
+        if (data && data.publicUrl) {
+          boardState.draftImages.push(data.publicUrl);
+          renderDraftImagePreviews();
+        }
+      }
+      if (elBfStatus) elBfStatus.textContent = "";
+    } catch (err) {
+      if (elBfStatus) elBfStatus.textContent = "이미지 업로드 중 오류가 발생했습니다.";
+    } finally {
+      boardState.uploadingImg = false;
+    }
+  }
+
+  if (elBoardWriteForm) {
+    elBoardWriteForm.addEventListener("paste", (e) => {
+      const items = e.clipboardData && e.clipboardData.items;
+      if (!items) return;
+      const imgFiles = [];
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type && items[i].type.startsWith("image/")) {
+          const f = items[i].getAsFile();
+          if (f) imgFiles.push(f);
+        }
+      }
+      if (imgFiles.length > 0) {
+        e.preventDefault();
+        uploadBoardImages(imgFiles);
+      }
+    });
+  }
+
+  if (elBtnAttachImg && elBfImgFile) {
+    elBtnAttachImg.addEventListener("click", () => elBfImgFile.click());
+    elBfImgFile.addEventListener("change", () => {
+      if (elBfImgFile.files && elBfImgFile.files.length > 0) {
+        uploadBoardImages(elBfImgFile.files);
+        elBfImgFile.value = "";
+      }
+    });
+  }
+
+  if (elBfImagesPreview) {
+    elBfImagesPreview.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-img-idx]");
+      if (!btn) return;
+      const idx = Number(btn.dataset.imgIdx);
+      boardState.draftImages.splice(idx, 1);
+      renderDraftImagePreviews();
+    });
+  }
+
+  if (elBdImages) {
+    elBdImages.addEventListener("click", (e) => {
+      const img = e.target.closest("img");
+      if (img && img.src) window.open(img.src, "_blank", "noopener,noreferrer");
+    });
+  }
+
   if (elBtnNewPost && elBoardWriteForm) {
     elBtnNewPost.addEventListener("click", () => {
+      boardState.editingPostId = null;
+      boardState.editingIsMember = false;
+      boardState.draftImages = [];
+      if (elBfHeading) elBfHeading.textContent = "새 글 작성";
+      if (elBtnSubmitPost) elBtnSubmitPost.textContent = "등록";
+      if (elBfTitle) elBfTitle.value = "";
+      if (elBfContent) elBfContent.value = "";
+      if (elBfPassword) {
+        elBfPassword.value = "";
+        elBfPassword.placeholder = "비밀번호 (삭제용)";
+      }
+      renderDraftImagePreviews();
       setBoardRightMode("write");
       syncBoardAuthInputs();
+      if (elBfStatus) elBfStatus.textContent = "";
+      if (elBfTitle) elBfTitle.focus({ preventScroll: true });
+    });
+  }
+
+  if (elBtnBoardEditPost && elBoardWriteForm) {
+    elBtnBoardEditPost.addEventListener("click", () => {
+      const post = boardState.currentPost;
+      if (!post) return;
+      const isOwnMember = Boolean(post.is_member && currentUser && currentUser.id === post.user_id);
+      boardState.editingPostId = post.id;
+      boardState.editingIsMember = isOwnMember;
+      boardState.draftImages = Array.isArray(post.images) ? [...post.images] : [];
+      if (elBfHeading) elBfHeading.textContent = "글 수정";
+      if (elBtnSubmitPost) elBtnSubmitPost.textContent = "수정 저장";
+      if (elBfAuthor) {
+        elBfAuthor.value = post.author || "";
+        elBfAuthor.readOnly = true;
+      }
+      if (elBfPassword) {
+        elBfPassword.value = "";
+        elBfPassword.placeholder = "비밀번호 (작성 시 입력한 번호)";
+        elBfPassword.classList.toggle("hidden", isOwnMember);
+      }
+      if (elBfTitle) elBfTitle.value = post.title || "";
+      if (elBfContent) elBfContent.value = post.content || "";
+      renderDraftImagePreviews();
+      setBoardRightMode("write");
       if (elBfStatus) elBfStatus.textContent = "";
       if (elBfTitle) elBfTitle.focus({ preventScroll: true });
     });
@@ -3896,38 +4343,73 @@
     elBoardWriteForm.addEventListener("submit", async (e) => {
       e.preventDefault();
       if (!supabaseClient) return;
+      if (boardState.uploadingImg) {
+        if (elBfStatus) elBfStatus.textContent = "이미지 업로드가 끝날 때까지 잠시 기다려주세요.";
+        return;
+      }
+      const isEditing = Boolean(boardState.editingPostId);
       const isLoggedIn = Boolean(currentUser);
       const author = isLoggedIn ? getCurrentUserIdName() : (elBfAuthor ? elBfAuthor.value.trim() : "");
-      const password = isLoggedIn ? "" : (elBfPassword ? elBfPassword.value : "");
+      const needsPw = isEditing ? !boardState.editingIsMember : !isLoggedIn;
+      const password = needsPw ? (elBfPassword ? elBfPassword.value : "") : "";
       const title = elBfTitle ? elBfTitle.value.trim() : "";
       const content = elBfContent ? elBfContent.value.trim() : "";
+      const hasBody = Boolean(content) || boardState.draftImages.length > 0;
 
-      if (!title || !content || (!isLoggedIn && (!author || !password))) {
+      if (!title || !hasBody || (needsPw && !password) || (!isEditing && !isLoggedIn && !author)) {
         if (elBfStatus) {
-          elBfStatus.textContent = isLoggedIn
-            ? "제목과 내용을 모두 입력하세요."
-            : "닉네임, 비밀번호, 제목, 내용을 모두 입력하세요.";
+          elBfStatus.textContent = needsPw
+            ? "필수 항목과 비밀번호를 모두 입력하세요."
+            : "제목과 내용(또는 이미지)을 입력하세요.";
         }
         return;
       }
       if (elBfStatus) elBfStatus.textContent = "";
       try {
-        const { data: newId, error } = await supabaseClient.rpc("create_board_post", {
-          p_author: author,
-          p_password: password,
-          p_title: title,
-          p_content: content,
-        });
-        if (error) {
-          if (elBfStatus) elBfStatus.textContent = error.message;
-          return;
+        let targetId = boardState.editingPostId;
+        if (isEditing) {
+          const { data: ok, error } = await supabaseClient.rpc("update_board_post", {
+            p_id: boardState.editingPostId,
+            p_password: password,
+            p_title: title,
+            p_content: content,
+            p_images: boardState.draftImages,
+          });
+          if (error) {
+            if (elBfStatus) elBfStatus.textContent = error.message;
+            return;
+          }
+          if (!ok) {
+            if (elBfStatus) elBfStatus.textContent = "비밀번호가 일치하지 않습니다.";
+            return;
+          }
+        } else {
+          const { data: newId, error } = await supabaseClient.rpc("create_board_post", {
+            p_author: author,
+            p_password: password,
+            p_title: title,
+            p_content: content,
+            p_images: boardState.draftImages,
+          });
+          if (error) {
+            if (elBfStatus) elBfStatus.textContent = error.message;
+            return;
+          }
+          targetId = newId;
+          if (!isLoggedIn) {
+            try { localStorage.setItem(BOARD_NICK_KEY, author); } catch (_) {}
+          }
         }
-        try { localStorage.setItem(BOARD_NICK_KEY, author); } catch (_) {}
+
+        boardState.editingPostId = null;
+        boardState.editingIsMember = false;
         if (elBfTitle) elBfTitle.value = "";
         if (elBfContent) elBfContent.value = "";
         if (elBfPassword) elBfPassword.value = "";
+        boardState.draftImages = [];
+        renderDraftImagePreviews();
         await loadBoardPosts();
-        if (newId) openBoardPost(newId);
+        if (targetId) openBoardPost(targetId);
         else setBoardRightMode("empty");
       } catch (err) {
         if (elBfStatus) elBfStatus.textContent = "등록 중 오류가 발생했습니다.";
@@ -4050,6 +4532,166 @@
       await openBoardPost(boardState.currentPost.id);
     });
   }
+
+  // =========================================================================
+  // Drawing Tools (Freehand Pencil & Emoji Stickers anchored to chart coords)
+  // =========================================================================
+  const drawState = {
+    tool: null,          // null | "brush" | "emoji"
+    activeEmoji: "🔥",
+    strokes: [],
+    emojis: [],
+    history: [],         // [{ type: "stroke" | "emoji" }]
+    isDrawing: false,
+    activeStroke: null,
+  };
+
+  const elToolBrush = document.getElementById("tool-brush");
+  const elToolEmoji = document.getElementById("tool-emoji");
+  const elToolClearDrawings = document.getElementById("tool-clear-drawings");
+  const elEmojiPopover = document.getElementById("emoji-popover");
+
+  function hideEmojiPopover() {
+    if (elEmojiPopover) elEmojiPopover.classList.add("hidden");
+  }
+
+  function setDrawTool(tool) {
+    drawState.tool = tool;
+    if (elToolBrush) elToolBrush.classList.toggle("active", tool === "brush");
+    if (elToolEmoji) elToolEmoji.classList.toggle("active", tool === "emoji");
+    if (elChartStage) elChartStage.classList.toggle("drawing-mode", tool !== null);
+    chart.applyOptions({
+      handleScroll: { pressedMouseMove: tool !== "brush" },
+    });
+  }
+
+  function cssToChartPoint(cssX, cssY) {
+    const c = state.candles;
+    const n = c.length;
+    if (n < 2) return null;
+    const logical = chart.timeScale().coordinateToLogical(cssX);
+    const price = candleSeries.coordinateToPrice(cssY);
+    if (logical === null || price === null || Number.isNaN(price)) return null;
+
+    let ts;
+    if (logical <= 0) {
+      const dt = Math.max(1, c[1].time - c[0].time);
+      ts = c[0].time + logical * dt;
+    } else if (logical >= n - 1) {
+      const dt = Math.max(1, c[n - 1].time - c[n - 2].time);
+      ts = c[n - 1].time + (logical - (n - 1)) * dt;
+    } else {
+      const lo = Math.floor(logical);
+      const frac = logical - lo;
+      ts = c[lo].time + frac * (c[lo + 1].time - c[lo].time);
+    }
+    return { ts, price };
+  }
+
+  if (elToolBrush) {
+    elToolBrush.addEventListener("click", () => {
+      hideEmojiPopover();
+      setDrawTool(drawState.tool === "brush" ? null : "brush");
+    });
+  }
+
+  if (elToolEmoji && elEmojiPopover) {
+    elToolEmoji.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = elEmojiPopover.classList.contains("hidden");
+      if (willOpen) {
+        const rect = elToolEmoji.getBoundingClientRect();
+        elEmojiPopover.style.top = `${Math.max(46, Math.min(window.innerHeight - 160, rect.top))}px`;
+        elEmojiPopover.classList.remove("hidden");
+      } else {
+        hideEmojiPopover();
+        if (drawState.tool === "emoji") setDrawTool(null);
+      }
+    });
+
+    elEmojiPopover.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-emoji]");
+      if (!btn) return;
+      drawState.activeEmoji = btn.dataset.emoji;
+      hideEmojiPopover();
+      setDrawTool("emoji");
+    });
+
+    window.addEventListener("mousedown", (e) => {
+      if (!elEmojiPopover.classList.contains("hidden") && !elEmojiPopover.contains(e.target) && e.target !== elToolEmoji && !elToolEmoji.contains(e.target)) {
+        hideEmojiPopover();
+      }
+    });
+  }
+
+  if (elToolClearDrawings) {
+    elToolClearDrawings.addEventListener("click", () => {
+      hideEmojiPopover();
+      drawState.strokes = [];
+      drawState.emojis = [];
+      drawState.history = [];
+      drawingOverlay.setDrawings(drawState.strokes, drawState.emojis);
+    });
+  }
+
+  if (elChart) {
+    elChart.addEventListener("mousedown", (e) => {
+      if (e.button !== 0 || !drawState.tool || tradeState.pickStep > 0) return;
+      const rect = elChart.getBoundingClientRect();
+      const pt = cssToChartPoint(e.clientX - rect.left, e.clientY - rect.top);
+      if (!pt) return;
+
+      if (drawState.tool === "brush") {
+        e.preventDefault();
+        drawState.isDrawing = true;
+        const stroke = { color: "#e5ece7", width: 2, points: [pt] };
+        drawState.activeStroke = stroke;
+        drawState.strokes.push(stroke);
+        drawState.history.push({ type: "stroke" });
+        drawingOverlay.setDrawings(drawState.strokes, drawState.emojis);
+      } else if (drawState.tool === "emoji") {
+        e.preventDefault();
+        drawState.emojis.push({ ts: pt.ts, price: pt.price, char: drawState.activeEmoji });
+        drawState.history.push({ type: "emoji" });
+        drawingOverlay.setDrawings(drawState.strokes, drawState.emojis);
+      }
+    });
+
+    elChart.addEventListener("mousemove", (e) => {
+      if (!drawState.isDrawing || !drawState.activeStroke) return;
+      const rect = elChart.getBoundingClientRect();
+      const pt = cssToChartPoint(e.clientX - rect.left, e.clientY - rect.top);
+      if (!pt) return;
+      drawState.activeStroke.points.push(pt);
+      drawingOverlay.requestRedraw();
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (!drawState.isDrawing) return;
+      drawState.isDrawing = false;
+      drawState.activeStroke = null;
+    });
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      hideEmojiPopover();
+      if (drawState.tool) {
+        setDrawTool(null);
+        return;
+      }
+    }
+    if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) {
+      const tag = document.activeElement ? document.activeElement.tagName : "";
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      const last = drawState.history.pop();
+      if (!last) return;
+      e.preventDefault();
+      if (last.type === "stroke") drawState.strokes.pop();
+      else if (last.type === "emoji") drawState.emojis.pop();
+      drawingOverlay.setDrawings(drawState.strokes, drawState.emojis);
+    }
+  });
 
   loadInitial();
 })();

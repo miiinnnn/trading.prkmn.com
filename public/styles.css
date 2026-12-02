@@ -1063,208 +1063,10 @@ body {
   color: var(--text-mid);
 }
 
-/* Light theme surface & component overrides */
-body.light .side-drawer {
-  background: var(--panel-bg);
-  border-right-color: var(--border);
-  box-shadow: var(--shadow-drawer);
-}
-
-body.light .clock-time,
-body.light .login-btn,
-body.light .option-label,
-body.light .pat-row,
-body.light .pat-name,
-body.light .context-menu-item {
-  color: var(--text-mid);
-}
-
-body.light .clock-sep,
-body.light .top-divider {
-  color: var(--border-strong);
-  background: var(--border-strong);
-}
-
-body.light .clock-sep {
-  background: transparent;
-}
-
-body.light .side-btn:hover,
-body.light .toggle-btn:hover,
-body.light .login-btn:hover,
-body.light .seg-btn:hover,
-body.light .ghost-btn:hover {
-  background: var(--hover-bg);
-  color: var(--text-on);
-}
-
-body.light .side-btn.active,
-body.light .toggle-btn.active,
-body.light .seg-btn.active,
-body.light .panel-heading,
-body.light .stat-val,
-body.light .brand-title {
-  color: var(--text-on);
-}
-
-body.light .chip-toggle {
-  border-color: var(--border-strong);
-  color: var(--text-mid);
-}
-
-body.light .chip-toggle.active {
-  background: var(--row-selected);
-  border-color: #9ca3af;
-  color: var(--text-on);
-}
-
-body.light .primary-btn,
-body.light .modal-submit {
-  background: var(--btn-primary-bg);
-  color: var(--btn-primary-fg);
-}
-
-body.light .stat-strip,
-body.light .list-head,
-body.light .option-list,
-body.light .option-row,
-body.light .pat-row {
-  border-color: var(--border);
-}
-
-body.light .pat-row:hover {
-  background: var(--hover-bg);
-}
-
-body.light .pat-row.selected {
-  background: var(--row-selected);
-  color: var(--text-on);
-}
-
-body.light .res-pos {
-  color: #111827;
-}
-
-body.light .res-neg {
-  color: #64748b;
-}
-
-body.light .modal-card,
-body.light .context-menu,
-body.light .trade-form {
-  background: var(--surface);
-  border-color: var(--border-strong);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.12);
-}
-
-body.light .field-input,
-body.light .field-textarea {
-  background: #ffffff;
-  border-color: var(--border-strong);
-  color: var(--text-on);
-  color-scheme: light;
-}
-
-body.light .context-menu-item:hover {
-  background: var(--hover-bg);
-  color: var(--text-on);
-}
-
-body.light .loading-pill {
-  background: rgba(255, 255, 255, 0.92);
-  border-color: var(--border-strong);
-  color: var(--text-mid);
-}
-
-body.light .drawer-body,
-body.light .result-list {
-  scrollbar-color: var(--scroll-thumb) transparent;
-}
-
-body.light .drawer-body::-webkit-scrollbar-thumb,
-body.light .result-list::-webkit-scrollbar-thumb {
-  background: var(--scroll-thumb);
-}
-
-body.light .drawer-body::-webkit-scrollbar-thumb:hover,
-body.light .result-list::-webkit-scrollbar-thumb:hover {
-  background: var(--scroll-thumb-hover);
-}
-
-/* Bottom-Right Floating Chat Widget */
-.chat-widget {
-  position: absolute;
-  right: 78px;
-  bottom: 38px;
-  z-index: 25;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-}
-
-.chat-fab {
-  width: 38px;
-  height: 38px;
-  border-radius: 50%;
-  border: 1px solid #26282e;
-  background: #151619;
-  color: #b8bcc4;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
-  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
-}
-
-.chat-fab:hover {
-  background: #1d1f24;
-  border-color: #363a42;
-  color: #ffffff;
-}
-
-.chat-fab.active {
-  background: #1f2127;
-  border-color: #3d424d;
-  color: #f7f7f7;
-}
-
-.chat-popup {
-  position: absolute;
-  right: 0;
-  bottom: 48px;
-  width: 320px;
-  height: 410px;
-  background: #131313;
-  border: 1px solid #222222;
-  border-radius: 8px;
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  opacity: 0;
-  transform: translateY(8px);
-  pointer-events: none;
-  transition: opacity 0.16s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.chat-popup.open {
-  opacity: 1;
-  transform: translateY(0);
-  pointer-events: auto;
-}
-
-.chat-popup-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
 /* Native-style Chart Right-Click Context Menu */
 .context-menu {
   position: fixed;
-  min-width: 164px;
+  min-width: 112px;
   padding: 3px;
   background: var(--panel-bg);
   border: 1px solid var(--border-strong);
@@ -2000,4 +1802,133 @@ body.light .result-list::-webkit-scrollbar-thumb:hover {
 
 .danger-btn:hover {
   color: #f23645 !important;
+}
+
+.side-nav {
+  flex: 1;
+}
+
+.side-divider {
+  width: 24px;
+  height: 1px;
+  background: var(--border);
+  margin: 4px 0;
+}
+
+.side-bottom {
+  margin-top: auto;
+}
+
+.emoji-popover {
+  position: fixed;
+  left: 66px;
+  top: 310px;
+  z-index: 120;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 3px;
+  padding: 6px;
+  background: var(--panel-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.emoji-popover.hidden {
+  display: none;
+}
+
+.emoji-opt {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 3px;
+  background: transparent;
+  font-size: 16px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.1s ease;
+}
+
+.emoji-opt:hover {
+  background: var(--hover-bg);
+}
+
+.chart-stage.drawing-mode {
+  cursor: crosshair;
+}
+
+.board-footer-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.board-img-preview {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.board-img-preview.hidden,
+.board-article-images.hidden {
+  display: none;
+}
+
+.board-thumb {
+  position: relative;
+  width: 84px;
+  height: 60px;
+  border-radius: 3px;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+}
+
+.board-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.board-thumb-del {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 2px;
+  background: rgba(12, 16, 13, 0.85);
+  color: var(--text-on);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.board-thumb-del:hover {
+  color: #f23645;
+}
+
+.board-article-images {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.board-article-images img {
+  max-width: 100%;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+  cursor: zoom-in;
+  display: block;
 }

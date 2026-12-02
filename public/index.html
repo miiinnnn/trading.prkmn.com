@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>trading with PRKMN</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=54" />
+  <link rel="stylesheet" href="/styles.css?v=58" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -34,10 +34,13 @@
             </svg>
           </button>
 
-          <button id="nav-search" class="side-btn" type="button" title="Search">
+          <button id="nav-search" class="side-btn" type="button" title="Profile">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="7" />
-              <line x1="20" y1="20" x2="16.2" y2="16.2" />
+              <line x1="4" y1="4" x2="4" y2="20" />
+              <line x1="4" y1="6.5" x2="11" y2="6.5" />
+              <line x1="4" y1="10" x2="17" y2="10" />
+              <line x1="4" y1="13.5" x2="20" y2="13.5" />
+              <line x1="4" y1="17" x2="13" y2="17" />
             </svg>
           </button>
 
@@ -60,18 +63,45 @@
             </svg>
           </button>
 
-          <button id="nav-board" class="side-btn" type="button" title="Board">
+          <button id="nav-board" class="side-btn" type="button" title="Community">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M21 14a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2h13a2 2 0 0 1 2 2z" />
-              <line x1="8" y1="9" x2="16" y2="9" />
-              <line x1="8" y1="12.5" x2="13.5" y2="12.5" />
+              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+              <circle cx="9" cy="7" r="4" />
+              <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+              <path d="M16 3.13a4 4 0 0 1 0 7.75" />
             </svg>
           </button>
 
           <button id="nav-option" class="side-btn" type="button" title="Option">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="3" />
-              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l-.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 .99-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51.99H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+            </svg>
+          </button>
+
+          <span class="side-divider"></span>
+
+          <button id="tool-brush" class="side-btn" type="button" title="연필 (자유 그리기)">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 17c2.5-4.5 5-6 7-3s4.5 1.5 7-3" />
+              <path d="M17.5 4.5l2 2-6.5 6.5-2.5.5.5-2.5 6.5-6.5z" />
+            </svg>
+          </button>
+
+          <button id="tool-emoji" class="side-btn" type="button" title="이모티콘">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M8.5 14.5c1 1.5 2.2 2 3.5 2s2.5-.5 3.5-2" />
+              <circle cx="9" cy="10" r="0.9" fill="currentColor" stroke="none" />
+              <circle cx="15" cy="10" r="0.9" fill="currentColor" stroke="none" />
+            </svg>
+          </button>
+
+          <button id="tool-clear-drawings" class="side-btn" type="button" title="드로잉 모두 지우기">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="3 6 5 6 21 6" />
+              <path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
             </svg>
           </button>
         </div>
@@ -84,10 +114,10 @@
         <!-- Slide-over Side Panel (overlays chart from the left) -->
         <section id="side-drawer" class="side-drawer" aria-hidden="true">
           <div id="drawer-body" class="drawer-body">
-            <!-- Search Panel (Minimal VA Touch Pattern Explorer) -->
+            <!-- Profile Panel (Minimal VA Touch Pattern Explorer) -->
             <div id="panel-search" class="panel-view hidden">
               <div class="panel-top">
-                <span class="panel-heading">Search</span>
+                <span class="panel-heading">Profile</span>
                 <div class="seg-group" id="pat-k-group">
                   <button class="seg-btn active" type="button" data-k="all">All</button>
                   <button class="seg-btn" type="button" data-k="0">0</button>
@@ -269,7 +299,7 @@
                 <!-- 1단: 글 목록 (좁은 컬럼) -->
                 <div class="board-pane-list">
                   <div class="panel-top">
-                    <span class="panel-heading">Board</span>
+                    <span class="panel-heading">Community</span>
                     <button id="btn-new-post" class="primary-btn" type="button">+ 글쓰기</button>
                   </div>
                   <input id="board-search" class="field-input board-search-input" type="text" autocomplete="off" placeholder="제목 · 내용 · 작성자 검색" />
@@ -283,7 +313,7 @@
                   <!-- Write Post Form -->
                   <form id="board-write-form" class="board-write-form hidden" autocomplete="off" novalidate>
                     <div class="board-pane-head">
-                      <span class="panel-heading">새 글 작성</span>
+                      <span id="bf-heading" class="panel-heading">새 글 작성</span>
                       <button id="btn-board-close-write" class="modal-close" type="button" aria-label="닫기">&times;</button>
                     </div>
                     <div class="board-form-row">
@@ -291,9 +321,14 @@
                       <input id="bf-password" class="field-input" type="password" maxlength="32" autocomplete="new-password" placeholder="비밀번호 (삭제용)" />
                     </div>
                     <input id="bf-title" class="field-input" type="text" maxlength="120" autocomplete="off" placeholder="제목" />
-                    <textarea id="bf-content" class="field-textarea board-write-textarea" rows="12" maxlength="5000" autocomplete="off" placeholder="내용을 입력하세요"></textarea>
+                    <textarea id="bf-content" class="field-textarea board-write-textarea" rows="12" maxlength="5000" autocomplete="off" placeholder="내용을 입력하세요 (이미지는 Ctrl+V로 바로 붙여넣기 가능)"></textarea>
+                    <div id="bf-images-preview" class="board-img-preview hidden"></div>
                     <div class="board-form-footer">
-                      <span id="bf-status" class="board-status"></span>
+                      <div class="board-footer-left">
+                        <button id="btn-attach-img" class="ghost-btn" type="button">이미지</button>
+                        <input id="bf-img-file" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple class="hidden" />
+                        <span id="bf-status" class="board-status"></span>
+                      </div>
                       <div class="trade-form-actions">
                         <button id="btn-cancel-post" class="ghost-btn" type="button">취소</button>
                         <button id="btn-submit-post" class="primary-btn" type="submit">등록</button>
@@ -307,6 +342,7 @@
                       <h3 id="bd-title" class="board-article-title"></h3>
                       <div class="board-del-inline">
                         <input id="bd-del-pw" class="field-input board-pw-mini hidden" type="password" autocomplete="new-password" placeholder="비밀번호" />
+                        <button id="btn-board-edit-post" class="ghost-btn" type="button">수정</button>
                         <button id="btn-board-del-post" class="ghost-btn" type="button">삭제</button>
                         <button id="btn-board-close-detail" class="modal-close" type="button" aria-label="닫기">&times;</button>
                       </div>
@@ -319,6 +355,7 @@
                     <div id="bd-status" class="board-status"></div>
                     <div class="board-article">
                       <div id="bd-content" class="board-article-body"></div>
+                      <div id="bd-images" class="board-article-images hidden"></div>
                     </div>
 
                     <div class="board-comments-section">
@@ -366,6 +403,8 @@
 
     <footer class="bottom-bar">
       <div class="bottom-controls">
+        <button id="btn-goto-date" class="toggle-btn" type="button" title="과거 날짜로 이동">날짜 이동</button>
+        <span class="bottom-divider"></span>
         <div id="tf-group" class="tf-group">
           <button class="toggle-btn tf-btn active" type="button" data-tf="1m">1m</button>
           <button class="toggle-btn tf-btn" type="button" data-tf="5m">5m</button>
@@ -410,16 +449,52 @@
     </div>
   </div>
 
+  <!-- Go-to-Date Modal -->
+  <div id="goto-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="goto-modal-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="goto-modal-title" class="modal-title">날짜로 이동</h2>
+        <button id="goto-close" class="modal-close" type="button" aria-label="닫기">&times;</button>
+      </div>
+      <form id="goto-form" class="modal-form" autocomplete="off" novalidate>
+        <label class="field">
+          <span class="field-label">날짜</span>
+          <input id="goto-date-input" class="field-input date-picker" type="date" autocomplete="off" />
+        </label>
+        <p id="goto-status" class="modal-status"></p>
+        <button class="modal-submit" type="submit">이동</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Emoji Sticker Popover -->
+  <div id="emoji-popover" class="emoji-popover hidden" role="menu">
+    <button class="emoji-opt" type="button" data-emoji="🔥">🔥</button>
+    <button class="emoji-opt" type="button" data-emoji="🚀">🚀</button>
+    <button class="emoji-opt" type="button" data-emoji="🎯">🎯</button>
+    <button class="emoji-opt" type="button" data-emoji="👀">👀</button>
+    <button class="emoji-opt" type="button" data-emoji="💀">💀</button>
+    <button class="emoji-opt" type="button" data-emoji="💰">💰</button>
+    <button class="emoji-opt" type="button" data-emoji="⚡">⚡</button>
+    <button class="emoji-opt" type="button" data-emoji="🐂">🐂</button>
+    <button class="emoji-opt" type="button" data-emoji="🐻">🐻</button>
+    <button class="emoji-opt" type="button" data-emoji="✅">✅</button>
+    <button class="emoji-opt" type="button" data-emoji="❌">❌</button>
+    <button class="emoji-opt" type="button" data-emoji="😂">😂</button>
+  </div>
+
   <!-- Chart Right-Click Context Menu -->
   <div id="chart-context-menu" class="context-menu hidden" role="menu">
+    <button id="ctx-goto-date" class="context-menu-item" type="button" role="menuitem">
+      <span>날짜로 이동</span>
+    </button>
     <button id="ctx-reset-chart" class="context-menu-item" type="button" role="menuitem">
       <span>차트 재설정</span>
-      <span class="context-shortcut">Alt+R</span>
     </button>
   </div>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="/config.js?v=2"></script>
-  <script src="/app.js?v=64"></script>
+  <script src="/app.js?v=71"></script>
 </body>
 </html>
