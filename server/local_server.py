@@ -180,6 +180,7 @@ def create_app() -> web.Application:
     # Cumulative in-memory buffer so reloads/multiple tabs never re-pay for fetched bars
     mem = {
         "bars": [],         # sorted list of dicts {t,o,h,l,c,v}
+        "first_bar_ts": 0,  # lowest bar timestamp stored in mem["bars"]
         "last_bar_ts": 0,   # highest bar timestamp stored in mem["bars"]
         "last_check": 0.0,  # monotonic time of last upstream check
         "avail_end": 0,
@@ -196,23 +197,26 @@ def create_app() -> web.Application:
 
         async with poll_lock:
             now = time.monotonic()
-            need_upstream = (now - mem["last_check"]) >= POLL_MIN_INTERVAL
+            need_backfill = mem["first_bar_ts"] > 0 and since_ts < (mem["first_bar_ts"] - 60)
+            need_upstream = need_backfill or (now - mem["last_check"]) >= POLL_MIN_INTERVAL
 
             if need_upstream:
-                fetch_after = max(since_ts, mem["last_bar_ts"])
+                fetch_after = since_ts if (need_backfill or mem["last_bar_ts"] == 0) else max(since_ts, mem["last_bar_ts"])
                 try:
                     api_key = load_api_key()
                     new_bars, avail_end = await asyncio.to_thread(_fetch_delta_sync, api_key, fetch_after)
                     mem["last_check"] = time.monotonic()
                     mem["avail_end"] = avail_end
                     if new_bars:
+                        by_ts = {b["t"]: b for b in mem["bars"]}
                         for b in new_bars:
-                            if b["t"] > mem["last_bar_ts"]:
-                                mem["bars"].append(b)
-                                mem["last_bar_ts"] = b["t"]
-                        # Keep at most 5,000 recent tail bars in memory
-                        if len(mem["bars"]) > 5000:
-                            mem["bars"] = mem["bars"][-5000:]
+                            by_ts[b["t"]] = b
+                        merged = [by_ts[k] for k in sorted(by_ts.keys())]
+                        if len(merged) > 5000:
+                            merged = merged[-5000:]
+                        mem["bars"] = merged
+                        mem["first_bar_ts"] = merged[0]["t"]
+                        mem["last_bar_ts"] = merged[-1]["t"]
                 except Exception as exc:
                     return web.json_response({"ok": False, "error": str(exc)}, status=500)
 

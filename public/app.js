@@ -1480,13 +1480,13 @@
     }
   }
 
-  // Frame the latest ~600 1m bars (~10h) right up to the newest candle with clean right-side breathing room
+  // Frame the latest ~1800 1m bars (~30h) right up to the newest candle with clean right-side breathing room
   function focusLastCompletedSession() {
     const candles = state.candles;
     if (!candles || candles.length === 0) return;
 
     const n = candles.length;
-    const visibleBars = Math.min(n, 600);
+    const visibleBars = Math.min(n, 1800);
     const rightPad = Math.max(24, Math.round(visibleBars * 0.12));
 
     chart.priceScale("right").applyOptions({
