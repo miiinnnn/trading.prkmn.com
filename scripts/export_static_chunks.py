@@ -124,6 +124,7 @@ def main() -> None:
         "total_bars": int(n),
         "start_time": int(records["time"][0]),
         "end_time": int(records["time"][-1]),
+        "last_symbol": str(df["symbol"].iloc[-1]) if n > 0 and "symbol" in df.columns else "",
         "adj_segments": adj_segments,
         "chunks": chunks_meta,
     }

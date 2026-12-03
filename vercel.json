@@ -30,7 +30,7 @@
       ]
     },
     {
-      "source": "/data/(manifest|va_patterns)\\.json",
+      "source": "/data/(manifest|va_patterns|cisd_index)\\.json",
       "headers": [
         {
           "key": "Cache-Control",

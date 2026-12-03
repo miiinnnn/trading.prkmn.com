@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>trading with PRKMN</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=65" />
+  <link rel="stylesheet" href="/styles.css?v=66" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -41,6 +41,14 @@
               <line x1="4" y1="10" x2="17" y2="10" />
               <line x1="4" y1="13.5" x2="20" y2="13.5" />
               <line x1="4" y1="17" x2="13" y2="17" />
+            </svg>
+          </button>
+
+          <button id="nav-cisd" class="side-btn" type="button" title="CISD">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 17 10 17 14 7 20 7" />
+              <polyline points="17 4 20 7 17 10" />
+              <line x1="4" y1="12" x2="20" y2="12" stroke-dasharray="2 2.5" opacity="0.55" />
             </svg>
           </button>
 
@@ -162,6 +170,47 @@
                   <span>종가</span>
                 </div>
                 <div id="search-results" class="result-list">
+                  <div class="empty-state">불러오는 중…</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- CISD Panel (1m Swing SL 1:3+ R:R Scanner) -->
+            <div id="panel-cisd" class="panel-view hidden">
+              <div class="panel-top">
+                <span class="panel-heading">CISD</span>
+              </div>
+
+              <div class="minimal-filters">
+                <div class="mfilter-row" id="cisd-side-group">
+                  <button class="mfilter-btn active" type="button" data-side="all">전체</button>
+                  <button class="mfilter-btn" type="button" data-side="long">Long</button>
+                  <button class="mfilter-btn" type="button" data-side="short">Short</button>
+                </div>
+                <div class="mfilter-row" id="cisd-sess-group">
+                  <button class="mfilter-btn active" type="button" data-sess="all">전체</button>
+                  <button class="mfilter-btn" type="button" data-sess="asia">Asia</button>
+                  <button class="mfilter-btn" type="button" data-sess="london">London</button>
+                  <button class="mfilter-btn" type="button" data-sess="ny_am">NY AM</button>
+                  <button class="mfilter-btn" type="button" data-sess="ny_pm">NY PM</button>
+                </div>
+                <div class="mfilter-row" id="cisd-rr-group">
+                  <button class="mfilter-btn active" type="button" data-rr="3">3R+</button>
+                  <button class="mfilter-btn" type="button" data-rr="4">4R+</button>
+                  <button class="mfilter-btn" type="button" data-rr="5">5R+</button>
+                  <button class="mfilter-btn" type="button" data-rr="7">7R+</button>
+                </div>
+              </div>
+
+              <div class="list-wrap">
+                <div class="list-head cisd-cols">
+                  <span>시각</span>
+                  <span>방향</span>
+                  <span>세션</span>
+                  <span>손절</span>
+                  <span>최대 R</span>
+                </div>
+                <div id="cisd-results" class="result-list">
                   <div class="empty-state">불러오는 중…</div>
                 </div>
               </div>
@@ -501,6 +550,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="/config.js?v=2"></script>
-  <script src="/app.js?v=80"></script>
+  <script src="/app.js?v=83"></script>
 </body>
 </html>

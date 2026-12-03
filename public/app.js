@@ -1182,7 +1182,178 @@
     }
   }
 
-  // Attach in back-to-front order: Session Boxes -> Day Separator -> Session Volume Profile -> VA Pattern -> Trade Overlay -> Drawings
+  // 5.5 CISD + Swing SL + 1:3 R:R Overlay Primitive
+  class CisdOverlayPrimitive {
+    constructor() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+      this._candles = [];
+      this._event = null;
+    }
+
+    attached({ chart: c, series: s, requestUpdate }) {
+      this._chart = c;
+      this._series = s;
+      this._requestUpdate = requestUpdate;
+    }
+
+    detached() {
+      this._chart = null;
+      this._series = null;
+      this._requestUpdate = null;
+    }
+
+    setCandles(candles) {
+      this._candles = candles;
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    setEvent(ev) {
+      this._event = ev;
+      if (this._requestUpdate) this._requestUpdate();
+    }
+
+    paneViews() {
+      const self = this;
+      return [
+        {
+          zOrder: () => "top",
+          renderer: () => ({
+            draw(target) {
+              const ev = self._event;
+              if (!ev || !self._chart || !self._series || self._candles.length < 2) return;
+              const timeScale = self._chart.timeScale();
+              const logicalRange = timeScale.getVisibleLogicalRange();
+              if (!logicalRange) return;
+              const idxToCssX = buildIndexToCssX(timeScale, logicalRange, self._candles);
+              if (!idxToCssX) return;
+
+              // Find bar indices for runTs, entry ts, and maxTs (actual peak R bar)
+              const targetEndTs = ev.maxTs || ev.hit3Ts;
+              let runIdx = -1;
+              let entryIdx = -1;
+              let endIdx = -1;
+              const c = self._candles;
+              for (let i = 0; i < c.length; i++) {
+                const t = c[i].time;
+                if (runIdx < 0 && t >= ev.runTs) runIdx = i;
+                if (entryIdx < 0 && t >= ev.ts) entryIdx = i;
+                if (t <= targetEndTs) endIdx = i;
+              }
+              if (entryIdx < 0) return;
+              if (runIdx < 0) runIdx = entryIdx;
+              if (endIdx <= entryIdx) endIdx = Math.min(c.length - 1, entryIdx + 8);
+
+              const adjOff = getAdjOffsetAt(ev.ts);
+              const targetPx = ev.maxPx != null ? ev.maxPx : ev.tp3;
+              const yCisd = self._series.priceToCoordinate(ev.lvl - adjOff);
+              const yEntry = self._series.priceToCoordinate(ev.entry - adjOff);
+              const ySl = self._series.priceToCoordinate(ev.sl - adjOff);
+              const yTp = self._series.priceToCoordinate(targetPx - adjOff);
+              if (yEntry === null || ySl === null || yTp === null) return;
+
+              target.useBitmapCoordinateSpace((scope) => {
+                const ctx = scope.context;
+                const hRatio = scope.horizontalPixelRatio;
+                const vRatio = scope.verticalPixelRatio;
+
+                const xRun = idxToCssX(runIdx) * hRatio;
+                const xEnt = idxToCssX(entryIdx) * hRatio;
+                const xEnd = idxToCssX(endIdx) * hRatio;
+                const boxW = Math.max(18 * hRatio, xEnd - xEnt);
+
+                const ye = yEntry * vRatio;
+                const ysl = ySl * vRatio;
+                const ytp = yTp * vRatio;
+
+                ctx.save();
+
+                const riskTop = Math.min(ye, ysl);
+                const riskH = Math.abs(ysl - ye);
+                const rewTop = Math.min(ye, ytp);
+                const rewH = Math.abs(ytp - ye);
+                const borderW = Math.max(1.5, 1.5 * hRatio);
+
+                // Risk zone (SL) & Actual Max-R Reward zone — high contrast over SVP & Session boxes
+                ctx.fillStyle = "rgba(242, 54, 69, 0.24)";
+                ctx.fillRect(xEnt, riskTop, boxW, riskH);
+                ctx.strokeStyle = "rgba(255, 86, 98, 0.92)";
+                ctx.lineWidth = borderW;
+                ctx.strokeRect(xEnt, riskTop, boxW, riskH);
+
+                ctx.fillStyle = "rgba(8, 153, 129, 0.24)";
+                ctx.fillRect(xEnt, rewTop, boxW, rewH);
+                ctx.strokeStyle = "rgba(32, 198, 168, 0.95)";
+                ctx.lineWidth = borderW;
+                ctx.strokeRect(xEnt, rewTop, boxW, rewH);
+
+                // Crisp entry divider line
+                ctx.strokeStyle = "rgba(240, 244, 242, 0.92)";
+                ctx.lineWidth = borderW;
+                ctx.beginPath();
+                ctx.moveTo(xEnt, ye);
+                ctx.lineTo(xEnt + boxW, ye);
+                ctx.stroke();
+
+                const drawTag = (text, x, y, textColor, borderColor) => {
+                  ctx.font = `600 ${Math.round(10.5 * vRatio)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
+                  const padX = 5 * hRatio;
+                  const tagH = 16 * vRatio;
+                  const tw = ctx.measureText(text).width;
+                  const bx = x;
+                  const by = y - tagH / 2;
+                  ctx.fillStyle = "rgba(12, 15, 14, 0.92)";
+                  ctx.fillRect(bx, by, tw + padX * 2, tagH);
+                  ctx.strokeStyle = borderColor;
+                  ctx.lineWidth = Math.max(1, hRatio);
+                  ctx.strokeRect(bx, by, tw + padX * 2, tagH);
+                  ctx.fillStyle = textColor;
+                  ctx.textBaseline = "middle";
+                  ctx.fillText(text, bx + padX, y + 0.5 * vRatio);
+                };
+
+                // CISD trigger level dashed line from run start to entry
+                if (yCisd !== null) {
+                  const yc = yCisd * vRatio;
+                  ctx.strokeStyle = "#f3f4f6";
+                  ctx.lineWidth = Math.max(1.5, 1.5 * hRatio);
+                  ctx.setLineDash([5 * hRatio, 3 * hRatio]);
+                  ctx.beginPath();
+                  ctx.moveTo(xRun, yc);
+                  ctx.lineTo(xEnt + 10 * hRatio, yc);
+                  ctx.stroke();
+                  ctx.setLineDash([]);
+                  drawTag("CISD", xRun, yc - 10 * vRatio, "#f3f4f6", "rgba(243, 244, 246, 0.55)");
+                }
+
+                // SL & Max-R high-contrast badge labels
+                const maxPt = Math.abs(targetPx - ev.entry);
+                drawTag(
+                  `SL -${ev.risk.toFixed(1)}pt`,
+                  xEnt + boxW + 6 * hRatio,
+                  ysl,
+                  "#ff6b76",
+                  "rgba(255, 86, 98, 0.85)"
+                );
+                drawTag(
+                  `${ev.rr.toFixed(1)}R (+${maxPt.toFixed(0)}pt)`,
+                  xEnt + boxW + 6 * hRatio,
+                  ytp,
+                  "#2ee6c5",
+                  "rgba(32, 198, 168, 0.9)"
+                );
+
+                ctx.restore();
+              });
+            },
+          }),
+        },
+      ];
+    }
+  }
+
+  // Attach in back-to-front order: Session Boxes -> Day Separator -> Session Volume Profile -> VA Pattern -> Trade Overlay -> CISD -> Drawings
   const sessionBoxes = new SessionBoxPrimitive();
   candleSeries.attachPrimitive(sessionBoxes);
 
@@ -1197,6 +1368,9 @@
 
   const tradeOverlay = new TradeOverlayPrimitive();
   candleSeries.attachPrimitive(tradeOverlay);
+
+  const cisdOverlay = new CisdOverlayPrimitive();
+  candleSeries.attachPrimitive(cisdOverlay);
 
   const drawingOverlay = new DrawingOverlayPrimitive();
   candleSeries.attachPrimitive(drawingOverlay);
@@ -1419,6 +1593,7 @@
     svpPrimitive.setCandles(allowIntraday ? state.candles : []);
     patternHighlight.setCandles(state.timeframe === "1m" ? state.candles : []);
     tradeOverlay.setCandles(allowIntraday ? state.candles : []);
+    cisdOverlay.setCandles(allowIntraday ? state.candles : []);
     drawingOverlay.setCandles(state.candles);
     syncOverlayVisibilityForTf();
   }
@@ -1969,6 +2144,7 @@
   const navChart = document.getElementById("nav-chart");
   const navButtons = {
     search: document.getElementById("nav-search"),
+    cisd: document.getElementById("nav-cisd"),
     trades: document.getElementById("nav-trades"),
     news: document.getElementById("nav-news"),
     board: document.getElementById("nav-board"),
@@ -1976,6 +2152,7 @@
   };
   const panelViews = {
     search: document.getElementById("panel-search"),
+    cisd: document.getElementById("panel-cisd"),
     trades: document.getElementById("panel-trades"),
     news: document.getElementById("panel-news"),
     board: document.getElementById("panel-board"),
@@ -2090,7 +2267,7 @@
     if (sideDrawer) {
       if (isOpen) {
         const boardExpanded = panelId === "board" && elBoardPaneMain && !elBoardPaneMain.classList.contains("collapsed");
-        sideDrawer.classList.toggle("medium", panelId === "search");
+        sideDrawer.classList.toggle("medium", panelId === "search" || panelId === "cisd");
         sideDrawer.classList.toggle("wide", WIDE_PANELS.has(panelId));
         sideDrawer.classList.toggle("board-list-only", panelId === "board" && !boardExpanded);
         sideDrawer.classList.toggle("board-split", boardExpanded);
@@ -2107,6 +2284,8 @@
     }
     if (panelId === "search") {
       ensurePatternData();
+    } else if (panelId === "cisd") {
+      ensureCisdData();
     } else if (panelId === "news") {
       ensureNewsData();
     } else if (panelId === "trades") {
@@ -2615,9 +2794,10 @@
     });
   }
 
-  // Full chart reset: clear Search & Trade overlay markers + return to latest completed session
+  // Full chart reset: clear Search, CISD & Trade overlay markers + return to latest session
   async function resetChartView() {
     patternHighlight.setDay(null);
+    cisdOverlay.setEvent(null);
     tradeOverlay.setTrade(null);
     stopTradePicking();
     patState.selectedIdx = -1;
@@ -4696,6 +4876,252 @@
       if (last.type === "stroke") drawState.strokes.pop();
       else if (last.type === "emoji") drawState.emojis.pop();
       drawingOverlay.setDrawings(drawState.strokes, drawState.emojis);
+    }
+  });
+
+  // =========================================================================
+  // CISD Scanner Panel (Swing SL 1:3+ R:R Historical Setups)
+  // =========================================================================
+  const cisdState = {
+    byTf: null,
+    tf: "1m",        // 1m only
+    side: "all",     // "all" | "long" | "short"
+    sess: "all",     // "all" | "asia" | "london" | "ny_am" | "ny_pm"
+    minRr: 3,        // 3 | 4 | 5 | 7
+    filtered: [],
+    visibleCount: 150,
+    selectedIdx: -1,
+  };
+
+  const elCisdResults = document.getElementById("cisd-results");
+  const elCisdTfGroup = document.getElementById("cisd-tf-group");
+  const elCisdSideGroup = document.getElementById("cisd-side-group");
+  const elCisdSessGroup = document.getElementById("cisd-sess-group");
+  const elCisdRrGroup = document.getElementById("cisd-rr-group");
+
+  async function ensureCisdData() {
+    if (cisdState.byTf !== null) return true;
+    setLoading(true);
+    try {
+      const res = await fetch(`/data/cisd_index.json?t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status} for cisd_index.json`);
+      const data = await res.json();
+      cisdState.byTf = data.byTf || {};
+      applyCisdFilters();
+      return true;
+    } catch (err) {
+      console.error("Failed to load CISD index:", err);
+      if (elCisdResults) {
+        elCisdResults.innerHTML = '<div class="empty-state">CISD 데이터를 불러오지 못했습니다.</div>';
+      }
+      return false;
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function applyCisdFilters() {
+    if (!cisdState.byTf) return;
+    const base = cisdState.byTf[cisdState.tf] || [];
+    cisdState.filtered = base.filter((ev) => {
+      if (cisdState.side !== "all" && ev.side !== cisdState.side) return false;
+      if (cisdState.sess !== "all" && ev.sess !== cisdState.sess) return false;
+      if (ev.rr < cisdState.minRr) return false;
+      return true;
+    });
+    cisdState.visibleCount = 150;
+    cisdState.selectedIdx = -1;
+    renderCisdList();
+  }
+
+  function renderCisdList() {
+    if (!elCisdResults) return;
+    const list = cisdState.filtered;
+    if (list.length === 0) {
+      elCisdResults.innerHTML = '<div class="empty-state">조건에 맞는 CISD 구간이 없습니다.</div>';
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    const limit = Math.min(list.length, cisdState.visibleCount);
+    for (let i = 0; i < limit; i++) {
+      const ev = list[i];
+      const row = document.createElement("div");
+      row.className = "cisd-row" + (cisdState.selectedIdx === i ? " selected" : "");
+      row.dataset.idx = String(i);
+
+      const p = formatDateParts(ev.ts);
+      const dtStr = `${p.year.slice(2)}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+      const sideLabel = ev.side === "short" ? "Short" : "Long";
+      const sideCls = ev.side === "short" ? "res-neg" : "res-pos";
+      const sessLabel = TRADE_SESS_LABELS[ev.sess] || "—";
+
+      row.innerHTML = `
+        <span class="mono">${dtStr}</span>
+        <span class="${sideCls}">${sideLabel}</span>
+        <span class="res-sub">${sessLabel}</span>
+        <span class="mono res-sub">-${ev.risk.toFixed(0)}pt</span>
+        <span class="mono cisd-rr">${ev.rr.toFixed(1)}R</span>
+      `;
+      frag.appendChild(row);
+    }
+
+    if (limit < list.length) {
+      const moreBtn = document.createElement("button");
+      moreBtn.type = "button";
+      moreBtn.className = "load-more-btn";
+      moreBtn.textContent = `더 보기 (${limit} / ${list.length.toLocaleString()})`;
+      moreBtn.addEventListener("click", () => {
+        cisdState.visibleCount += 200;
+        renderCisdList();
+      });
+      frag.appendChild(moreBtn);
+    }
+
+    elCisdResults.innerHTML = "";
+    elCisdResults.appendChild(frag);
+  }
+
+  async function selectCisdEvent(idx) {
+    if (idx < 0 || idx >= cisdState.filtered.length || !state.manifest) return;
+    const ev = cisdState.filtered[idx];
+    cisdState.selectedIdx = idx;
+
+    if (elCisdResults) {
+      let selEl = null;
+      elCisdResults.querySelectorAll(".cisd-row").forEach((r) => {
+        const isMatch = Number(r.dataset.idx) === idx;
+        r.classList.toggle("selected", isMatch);
+        if (isMatch) selEl = r;
+      });
+      if (selEl) selEl.scrollIntoView({ block: "nearest" });
+    }
+
+    // Switch chart to the CISD event's timeframe without resetting view
+    if (state.timeframe !== ev.tf) {
+      await switchTimeframe(ev.tf, false);
+    }
+
+    const totalChunks = state.manifest.chunks.length;
+    const padChunks = ev.tf === "15m" ? 1 : 0;
+    const c0 = Math.max(0, ev.chunk - padChunks);
+    const c1 = Math.min(totalChunks - 1, ev.chunk + 1);
+    const alreadyLoaded = c0 >= state.loadedStartChunk && c1 <= state.loadedEndChunk;
+    if (!alreadyLoaded) {
+      setLoading(true);
+      try {
+        let allCandles = [];
+        let allEmas = [];
+        for (let ci = c0; ci <= c1; ci++) {
+          const { candles, emas } = await fetchChunk(ci);
+          allCandles = allCandles.concat(candles);
+          allEmas = allEmas.concat(emas);
+        }
+        state.loadedStartChunk = c0;
+        state.loadedEndChunk = c1;
+        state.adjCandles = allCandles;
+        state.adjEmas = allEmas;
+        renderAllSeries();
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    patternHighlight.setDay(null);
+    cisdOverlay.setEvent(ev);
+
+    const candles = state.candles;
+    const endTargetTs = ev.maxTs || ev.hit3Ts;
+    let eIdx = -1;
+    let hIdx = -1;
+    for (let i = 0; i < candles.length; i++) {
+      const t = candles[i].time;
+      if (eIdx < 0 && t >= ev.ts) eIdx = i;
+      if (t <= endTargetTs) hIdx = i;
+    }
+    if (eIdx < 0) return;
+    if (hIdx < eIdx) hIdx = eIdx + 12;
+
+    const span = Math.max(50, (hIdx - eIdx + 1) * 2.4);
+    const center = (eIdx + hIdx) * 0.5;
+    const fromBar = center - span * 0.5;
+    const toBar = center + span * 0.5;
+
+    const priceAxisW = 68;
+    const plotW = Math.max(300, elChart.clientWidth - priceAxisW);
+    const drawerOpen = sideDrawer && sideDrawer.classList.contains("open");
+    const drawerW = drawerOpen ? sideDrawer.offsetWidth : 0;
+    const visibleW = Math.max(160, plotW - drawerW);
+    const targetPx = visibleW * 0.80;
+    const barPx = targetPx / span;
+    const padLeft = (drawerW + visibleW * 0.10) / barPx;
+    const padRight = (visibleW * 0.10) / barPx;
+
+    chart.priceScale("right").applyOptions({
+      autoScale: true,
+      scaleMargins: { top: 0.18, bottom: 0.18 },
+    });
+    chart.timeScale().setVisibleLogicalRange({
+      from: fromBar - padLeft,
+      to: toBar + padRight,
+    });
+  }
+
+  if (elCisdTfGroup) {
+    elCisdTfGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-tf]");
+      if (!btn) return;
+      cisdState.tf = btn.dataset.tf;
+      applyCisdFilters();
+    });
+  }
+  if (elCisdSideGroup) {
+    elCisdSideGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-side]");
+      if (!btn) return;
+      elCisdSideGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      cisdState.side = btn.dataset.side;
+      applyCisdFilters();
+    });
+  }
+  if (elCisdSessGroup) {
+    elCisdSessGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-sess]");
+      if (!btn) return;
+      elCisdSessGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      cisdState.sess = btn.dataset.sess;
+      applyCisdFilters();
+    });
+  }
+  if (elCisdRrGroup) {
+    elCisdRrGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-rr]");
+      if (!btn) return;
+      elCisdRrGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
+      cisdState.minRr = Number(btn.dataset.rr) || 3;
+      applyCisdFilters();
+    });
+  }
+  if (elCisdResults) {
+    elCisdResults.addEventListener("click", (e) => {
+      const row = e.target.closest(".cisd-row");
+      if (!row) return;
+      selectCisdEvent(Number(row.dataset.idx));
+    });
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (activePanel !== "cisd" || cisdState.filtered.length === 0 || e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const next = Math.min(cisdState.filtered.length - 1, cisdState.selectedIdx + 1);
+      if (next >= cisdState.visibleCount) {
+        cisdState.visibleCount = next + 100;
+        renderCisdList();
+      }
+      selectCisdEvent(next);
+    } else if (e.key === "ArrowUp" && cisdState.selectedIdx > 0) {
+      e.preventDefault();
+      selectCisdEvent(cisdState.selectedIdx - 1);
     }
   });
 

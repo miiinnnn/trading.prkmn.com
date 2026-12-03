@@ -1955,3 +1955,37 @@ body {
   cursor: zoom-in;
   display: block;
 }
+
+/* CISD Panel */
+.cisd-cols {
+  grid-template-columns: 102px 42px 52px 54px 1fr;
+  gap: 8px;
+  padding: 6px 9px 6px 4px;
+}
+
+.cisd-row {
+  display: grid;
+  grid-template-columns: 102px 42px 52px 54px 1fr;
+  gap: 8px;
+  align-items: center;
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--text-on);
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.cisd-row:hover {
+  background: var(--hover-bg);
+}
+
+.cisd-row.selected {
+  background: var(--row-selected);
+  color: #ffffff;
+}
+
+.cisd-rr {
+  color: #089981;
+  font-weight: 500;
+}

@@ -56,12 +56,74 @@ def contract_sort_key(symbol: str) -> tuple[int, int]:
     return (year, MONTH_MAP[month_code])
 
 
+def rebuild_parquet_from_chunks() -> pd.DataFrame:
+    """Reconstruct base continuous parquet from static public/data/chunk_*.bin + manifest.json (for CI runners)."""
+    from export_static_chunks import RECORD_DTYPE
+
+    data_dir = ROOT_DIR / "public" / "data"
+    manifest_path = data_dir / "manifest.json"
+    if not manifest_path.exists():
+        raise FileNotFoundError(f"Neither {PARQUET_PATH} nor {manifest_path} found.")
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    parts = [np.fromfile(data_dir / c["file"], dtype=RECORD_DTYPE) for c in manifest["chunks"]]
+    rec = np.concatenate(parts)
+    times = rec["time"].astype(np.int64)
+    scale = float(manifest.get("scale", 100))
+
+    opens = rec["open"].astype(np.float64) / scale
+    highs = rec["high"].astype(np.float64) / scale
+    lows = rec["low"].astype(np.float64) / scale
+    closes = rec["close"].astype(np.float64) / scale
+    vols = rec["volume"].astype(np.int64)
+
+    # Reconstruct adj_offset array from manifest adj_segments
+    segs = manifest.get("adj_segments", [])
+    offsets = np.zeros(len(times), dtype=np.float64)
+    if segs:
+        seg_starts = np.array([int(s["start"]) for s in segs], dtype=np.int64)
+        seg_vals = np.array([float(s["offset"]) for s in segs], dtype=np.float64)
+        idx = np.clip(np.searchsorted(seg_starts, times, side="right") - 1, 0, len(seg_vals) - 1)
+        offsets = seg_vals[idx]
+
+    last_sym = str(manifest.get("last_symbol") or "").strip()
+    if not last_sym:
+        # Infer active quarterly NQ contract from latest timestamp (H=Mar, M=Jun, U=Sep, Z=Dec)
+        last_dt = pd.to_datetime(int(times[-1]), unit="s", utc=True)
+        q_code = {1: "H", 2: "H", 3: "H", 4: "M", 5: "M", 6: "M", 7: "U", 8: "U", 9: "U", 10: "Z", 11: "Z", 12: "Z"}[last_dt.month]
+        last_sym = f"NQ{q_code}{last_dt.year % 10}"
+
+    idx_utc = pd.to_datetime(times, unit="s", utc=True)
+    idx_utc.name = "ts_event"
+    df = pd.DataFrame(
+        {
+            "time": times,
+            "open": opens,
+            "high": highs,
+            "low": lows,
+            "close": closes,
+            "raw_open": np.round(opens - offsets, 2),
+            "raw_high": np.round(highs - offsets, 2),
+            "raw_low": np.round(lows - offsets, 2),
+            "raw_close": np.round(closes - offsets, 2),
+            "volume": vols,
+            "symbol": last_sym,
+            "adj_offset": np.round(offsets, 2),
+        },
+        index=idx_utc,
+    )
+    PARQUET_PATH.parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(PARQUET_PATH, compression="zstd", index=True)
+    print(f"Rebuilt base parquet from {len(parts)} static chunks: {len(df):,} bars (last_sym={last_sym})")
+    return df
+
+
 def update_from_databento() -> dict:
     api_key = load_api_key()
-    if not PARQUET_PATH.exists():
-        raise FileNotFoundError(f"Base parquet not found: {PARQUET_PATH}")
-
-    existing = pd.read_parquet(PARQUET_PATH)
+    if PARQUET_PATH.exists():
+        existing = pd.read_parquet(PARQUET_PATH)
+    else:
+        existing = rebuild_parquet_from_chunks()
     existing.index = pd.to_datetime(existing.index, utc=True)
     last_ts = existing.index[-1]
     last_sym = str(existing["symbol"].iloc[-1])
@@ -183,10 +245,11 @@ def update_from_databento() -> dict:
     merged.to_parquet(PARQUET_PATH, compression="zstd", index=True)
     print(f"Appended {len(append_df):,} new 1m bars -> total {len(merged):,} bars (end: {merged.index[-1]})")
 
-    # Regenerate static 1m chunks, HTF binary files, & VA pattern index
+    # Regenerate static 1m chunks, HTF binary files, VA pattern & CISD indexes
     subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "export_static_chunks.py")], check=True)
     subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "export_htf.py")], check=True)
     subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "build_va_patterns.py")], check=True)
+    subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "build_cisd_index.py")], check=True)
 
     return {
         "added_bars": int(len(append_df)),
