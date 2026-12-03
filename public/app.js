@@ -2868,17 +2868,23 @@
     return chunks.length - 1;
   }
 
-  // Assign entry timestamp to the nearest of the 4 Killzone sessions (circular 24h ET distance)
+  // Assign timestamp to nearest session within the SAME CME trading day (18:00 ET = 0 .. 17:00 ET = 1380)
+  // Linear distance prevents 18:00-18:14 ET (new day open) from wrapping into previous day's NY PM
+  const CME_SESSION_RANGES = [
+    { id: "asia", startG: 120, endG: 360 },     // 20:00 - 00:00 ET
+    { id: "london", startG: 480, endG: 660 },   // 02:00 - 05:00 ET
+    { id: "ny_am", startG: 930, endG: 1020 },   // 09:30 - 11:00 ET
+    { id: "ny_pm", startG: 1140, endG: 1350 },  // 13:00 - 16:30 ET
+  ];
+
   function classifyTradeSession(unixSec) {
     const m = getEtMinutes(unixSec);
-    let bestId = SESSION_DEFS[0].id;
+    const g = (m - 18 * 60 + 1440) % 1440;
+    let bestId = CME_SESSION_RANGES[0].id;
     let bestDist = Infinity;
-    for (const s of SESSION_DEFS) {
-      if (m >= s.startMin && m < s.endMin) return s.id;
-      const dStart = Math.min(Math.abs(m - s.startMin), 1440 - Math.abs(m - s.startMin));
-      const endNorm = s.endMin % 1440;
-      const dEnd = Math.min(Math.abs(m - endNorm), 1440 - Math.abs(m - endNorm));
-      const d = Math.min(dStart, dEnd);
+    for (const s of CME_SESSION_RANGES) {
+      if (g >= s.startG && g < s.endG) return s.id;
+      const d = g < s.startG ? s.startG - g : g - s.endG;
       if (d < bestDist) {
         bestDist = d;
         bestId = s.id;

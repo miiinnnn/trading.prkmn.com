@@ -106,24 +106,24 @@ def find_chunk_idx(chunks: list[dict], ts: int) -> int:
             return i
     return max(0, len(chunks) - 1)
 
-SESSION_DEFS = (
-    ("asia", 20 * 60, 24 * 60),
-    ("london", 2 * 60, 5 * 60),
-    ("ny_am", 9 * 60 + 30, 11 * 60),
-    ("ny_pm", 13 * 60, 16 * 60 + 30),
+# Session windows in CME Globex trading-day minutes (18:00 ET = 0 .. 17:00 ET = 1380)
+# Linear distance within the same CME day prevents 18:00-18:14 ET from wrapping to previous day's NY PM.
+CME_SESSION_DEFS = (
+    ("asia", 120, 360),     # 20:00 - 00:00 ET
+    ("london", 480, 660),   # 02:00 - 05:00 ET
+    ("ny_am", 930, 1020),   # 09:30 - 11:00 ET
+    ("ny_pm", 1140, 1350),  # 13:00 - 16:30 ET
 )
 
 
 def classify_nearest_session(et_minutes: int) -> str:
-    best_id = SESSION_DEFS[0][0]
+    g = (et_minutes - 18 * 60) % 1440
+    best_id = CME_SESSION_DEFS[0][0]
     best_dist = 10**9
-    for sid, start_m, end_m in SESSION_DEFS:
-        if start_m <= et_minutes < end_m:
+    for sid, start_g, end_g in CME_SESSION_DEFS:
+        if start_g <= g < end_g:
             return sid
-        d_start = min(abs(et_minutes - start_m), 1440 - abs(et_minutes - start_m))
-        end_norm = end_m % 1440
-        d_end = min(abs(et_minutes - end_norm), 1440 - abs(et_minutes - end_norm))
-        d = min(d_start, d_end)
+        d = (start_g - g) if g < start_g else (g - end_g)
         if d < best_dist:
             best_dist = d
             best_id = sid
