@@ -1,5 +1,5 @@
 """
-Export higher-timeframe (1h and CME 1d) static binary files from nq_1m_continuous.parquet.
+Export higher-timeframe (1h and CME 1d) static binary files from es_1m_continuous.parquet.
 Uses the exact same 28-byte little-endian record format as chunk_XXX.bin:
   (<u4 time, <i4 open*100, <i4 high*100, <i4 low*100, <i4 close*100, <u4 volume, <i4 ema20*100)
 
@@ -18,7 +18,7 @@ import pandas as pd
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-PARQUET_PATH = ROOT_DIR / "data" / "processed" / "nq_1m_continuous.parquet"
+PARQUET_PATH = ROOT_DIR / "data" / "processed" / "es_1m_continuous.parquet"
 OUT_DIR = ROOT_DIR / "public" / "data"
 
 RECORD_DTYPE = np.dtype(

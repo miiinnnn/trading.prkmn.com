@@ -2,8 +2,8 @@
 Cost-Minimized Local Static Server + 1-Minute Auto-Poll (`GET /api/poll`).
 
 Cost-minimization optimizations:
-  1. Single continuous front-month symbol `NQ.v.0` (stype_in="continuous") instead of
-     parent `NQ.FUT` (avoids paying for 60+ spread & back-month contracts).
+  1. Single continuous front-month symbol `ES.v.0` (stype_in="continuous") instead of
+     parent `ES.FUT` (avoids paying for 60+ spread & back-month contracts).
   2. In-memory cumulative tail buffer (`tail_bars`): browser reloads or multiple tabs
      never re-fetch already downloaded bars from Databento.
   3. Free `metadata.get_dataset_range()` pre-check: skips paid `timeseries.get_range()`
@@ -67,7 +67,7 @@ def _is_cme_closed(utc_ts: pd.Timestamp) -> bool:
 
 
 def _fetch_delta_sync(api_key: str, after_ts: int) -> tuple[list[dict], int]:
-    """Fetch only strictly new 1m bars after `after_ts` using single symbol NQ.v.0."""
+    """Fetch only strictly new 1m bars after `after_ts` using single symbol ES.v.0."""
     client = db.Historical(api_key)
 
     # Free metadata call: find exact latest published timestamp
@@ -86,15 +86,15 @@ def _fetch_delta_sync(api_key: str, after_ts: int) -> tuple[list[dict], int]:
     if (end_ts - start_ts) <= pd.Timedelta(minutes=10) and _is_cme_closed(end_ts):
         return [], end_epoch
 
-    # Safety cap: at most 3 days per poll
-    max_start = end_ts - pd.Timedelta(days=3)
+    # Safety cap: at most 5 days per poll
+    max_start = end_ts - pd.Timedelta(days=5)
     if start_ts < max_start:
         start_ts = max_start
 
     store = client.timeseries.get_range(
         dataset="GLBX.MDP3",
         schema="ohlcv-1m",
-        symbols=["NQ.v.0"],
+        symbols=["ES.v.0"],
         stype_in="continuous",
         start=start_ts.isoformat(),
         end=end_ts.isoformat(),

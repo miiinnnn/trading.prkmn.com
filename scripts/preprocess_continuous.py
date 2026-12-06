@@ -1,17 +1,19 @@
 """
-NQ (E-mini Nasdaq-100 Futures) 1-minute Continuous Contract Preprocessor.
+ES (E-mini S&P 500 Futures) 1-minute Continuous Contract Preprocessor.
 
 Reads Databento GLBX.MDP3 ohlcv-1m DBN (.dbn.zst) data and produces
 TradingView-compatible continuous 1-minute OHLCV datasets:
-  - Excludes calendar spreads (keeps outright contracts NQ[HMUZ]<year>)
+  - Excludes calendar spreads (keeps outright contracts ES[HMUZ]<year>)
+  - Canonicalizes single-digit year codes into 4-digit years (e.g. ESZ2010 vs ESZ2020)
+    so multi-decade datasets never collide
   - Determines front-month contract per CME Globex trading session (18:00 ET rollover)
     using monotonic forward-only daily volume rollover
   - Computes additive back-adjustment (B-ADJ) using the last common timestamp
     spread (new_close - old_close) prior to each rollover so genuine session/weekend
     gaps are preserved while contract rollover jumps are removed
   - Outputs:
-      * data/processed/nq_1m_continuous.parquet  (both raw & back-adjusted OHLC + volume + contract)
-      * data/processed/nq_1m_rollovers.json      (rollover schedule & spread metadata)
+      * data/processed/es_1m_continuous.parquet  (both raw & back-adjusted OHLC + volume + contract)
+      * data/processed/es_1m_rollovers.json      (rollover schedule & spread metadata)
 """
 
 from __future__ import annotations
@@ -27,15 +29,40 @@ import pandas as pd
 
 
 MONTH_MAP = {"H": 3, "M": 6, "U": 9, "Z": 12}
-OUTRIGHT_PATTERN = r"^NQ[HMUZ]\d+$"
+OUTRIGHT_PATTERN = r"^ES[HMUZ]\d+$"
+
+
+def canonicalize_symbols(symbols: pd.Series, ts_et: pd.DatetimeIndex) -> pd.Series:
+    """Convert ES[HMUZ]<1-or-2-digit-year> into decade-safe ES[HMUZ]<YYYY> using observation year."""
+    month_code = symbols.str[2]
+    year_num = symbols.str[3:].astype(np.int32).to_numpy()
+    obs_year = ts_et.year.to_numpy(dtype=np.int32)
+    obs_month = ts_et.month.to_numpy(dtype=np.int32)
+
+    # Single-digit year: resolve to nearest non-expired expiration year (>= obs_year)
+    diff = (year_num - (obs_year % 10)) % 10
+    exp_year = np.where(
+        year_num >= 1000,
+        year_num,
+        np.where(
+            year_num >= 10,
+            2000 + year_num,
+            np.where((diff == 9) & (obs_month <= 2), obs_year - 1, obs_year + diff),
+        ),
+    )
+    return "ES" + month_code + pd.Series(exp_year, index=symbols.index).astype(str)
 
 
 def contract_sort_key(symbol: str) -> tuple[int, int]:
     """Return (year, month) tuple for chronological expiration ordering."""
     month_code = symbol[2]
-    year_digit = int(symbol[3:])
-    # 2020s decade mapping (handles 1..9 -> 2021..2029)
-    year = 2020 + year_digit if year_digit < 10 else 2000 + year_digit
+    year_val = int(symbol[3:])
+    if year_val < 10:
+        year = 2020 + year_val
+    elif year_val < 100:
+        year = 2000 + year_val
+    else:
+        year = year_val
     return (year, MONTH_MAP[month_code])
 
 
@@ -54,12 +81,12 @@ def extract_dbn_if_needed(zip_path: Path, raw_dir: Path) -> Path:
         return target
 
 
-def build_continuous_nq(dbn_path: Path, out_dir: Path) -> None:
+def build_continuous_es(dbn_path: Path, out_dir: Path) -> None:
     print(f"Loading DBN store: {dbn_path}")
     store = db.DBNStore.from_file(str(dbn_path))
     df = store.to_df()
 
-    # 1. Keep only outright NQ contracts (drop spreads like NQZ1-NQH2)
+    # 1. Keep only outright ES contracts (drop spreads like ESZ1-ESH2)
     total_rows = len(df)
     outright_mask = df["symbol"].str.match(OUTRIGHT_PATTERN)
     df = df.loc[outright_mask, ["open", "high", "low", "close", "volume", "symbol"]].copy()
@@ -72,6 +99,7 @@ def build_continuous_nq(dbn_path: Path, out_dir: Path) -> None:
 
     # 2. Compute CME Globex trading session date (18:00 ET starts the next trading day)
     ts_et = df.index.tz_convert("America/New_York")
+    df["symbol"] = canonicalize_symbols(df["symbol"], ts_et)
     df["trade_date"] = (ts_et + pd.Timedelta(hours=6)).date
 
     # 3. Determine active front-month contract per trade_date (monotonic forward-only max volume)
@@ -184,14 +212,14 @@ def build_continuous_nq(dbn_path: Path, out_dir: Path) -> None:
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    parquet_path = out_dir / "nq_1m_continuous.parquet"
-    rollover_path = out_dir / "nq_1m_rollovers.json"
+    parquet_path = out_dir / "es_1m_continuous.parquet"
+    rollover_path = out_dir / "es_1m_rollovers.json"
 
     out_df.to_parquet(parquet_path, compression="zstd", index=True)
 
     meta = {
-        "instrument": "NQ1!",
-        "description": "E-mini Nasdaq-100 Futures Continuous 1m OHLCV (Volume-based monotonic rollover, Additive B-ADJ)",
+        "instrument": "ES1!",
+        "description": "E-mini S&P 500 Futures Continuous 1m OHLCV (Volume-based monotonic rollover, Additive B-ADJ)",
         "timezone": "UTC",
         "session_rollover_tz": "America/New_York (18:00 ET)",
         "start_utc": out_df.index[0].isoformat(),
@@ -211,11 +239,11 @@ def build_continuous_nq(dbn_path: Path, out_dir: Path) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Preprocess Databento NQ 1m futures into continuous series.")
+    parser = argparse.ArgumentParser(description="Preprocess Databento ES 1m futures into continuous series.")
     parser.add_argument(
         "--zip",
         type=Path,
-        default=Path("GLBX-20261113-6XU8ERGXUY.zip"),
+        default=Path("GLBX-20261206-FBUP88U7YA.zip"),
         help="Path to Databento zip archive",
     )
     parser.add_argument(
@@ -233,7 +261,7 @@ def main() -> None:
     args = parser.parse_args()
 
     dbn_path = extract_dbn_if_needed(args.zip, args.raw_dir)
-    build_continuous_nq(dbn_path, args.out_dir)
+    build_continuous_es(dbn_path, args.out_dir)
 
 
 if __name__ == "__main__":

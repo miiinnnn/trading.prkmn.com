@@ -1,12 +1,12 @@
 """
-Incremental Databento NQ 1m Continuous Futures Updater.
+Incremental Databento ES 1m Continuous Futures Updater.
 
 Reads DATABENTO_API_KEY from environment or local `.env` file, fetches only
-new `NQ.FUT` ohlcv-1m bars after the last timestamp in
-`data/processed/nq_1m_continuous.parquet`, appends them with monotonic
+new `ES.FUT` ohlcv-1m bars after the last timestamp in
+`data/processed/es_1m_continuous.parquet`, appends them with monotonic
 volume-based rollover & additive B-ADJ continuity, and regenerates:
   - public/data/chunk_*.bin + manifest.json  (via export_static_chunks.py)
-  - public/data/va_patterns.json             (via build_va_patterns.py)
+  - public/data/htf_1h.bin, htf_1d.bin       (via export_htf.py)
 """
 
 from __future__ import annotations
@@ -23,12 +23,12 @@ import pandas as pd
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-PARQUET_PATH = ROOT_DIR / "data" / "processed" / "nq_1m_continuous.parquet"
-ROLLOVER_PATH = ROOT_DIR / "data" / "processed" / "nq_1m_rollovers.json"
+PARQUET_PATH = ROOT_DIR / "data" / "processed" / "es_1m_continuous.parquet"
+ROLLOVER_PATH = ROOT_DIR / "data" / "processed" / "es_1m_rollovers.json"
 ENV_PATH = ROOT_DIR / ".env"
 
 MONTH_MAP = {"H": 3, "M": 6, "U": 9, "Z": 12}
-OUTRIGHT_PATTERN = r"^NQ[HMUZ]\d+$"
+OUTRIGHT_PATTERN = r"^ES[HMUZ]\d+$"
 
 
 def load_api_key() -> str:
@@ -49,10 +49,33 @@ def load_api_key() -> str:
     )
 
 
+def canonicalize_symbols(symbols: pd.Series, ts_et: pd.DatetimeIndex) -> pd.Series:
+    month_code = symbols.str[2]
+    year_num = symbols.str[3:].astype(np.int32).to_numpy()
+    obs_year = ts_et.year.to_numpy(dtype=np.int32)
+    obs_month = ts_et.month.to_numpy(dtype=np.int32)
+    diff = (year_num - (obs_year % 10)) % 10
+    exp_year = np.where(
+        year_num >= 1000,
+        year_num,
+        np.where(
+            year_num >= 10,
+            2000 + year_num,
+            np.where((diff == 9) & (obs_month <= 2), obs_year - 1, obs_year + diff),
+        ),
+    )
+    return "ES" + month_code + pd.Series(exp_year, index=symbols.index).astype(str)
+
+
 def contract_sort_key(symbol: str) -> tuple[int, int]:
     month_code = symbol[2]
-    year_digit = int(symbol[3:])
-    year = 2020 + year_digit if year_digit < 10 else 2000 + year_digit
+    year_val = int(symbol[3:])
+    if year_val < 10:
+        year = 2020 + year_val
+    elif year_val < 100:
+        year = 2000 + year_val
+    else:
+        year = year_val
     return (year, MONTH_MAP[month_code])
 
 
@@ -88,10 +111,10 @@ def rebuild_parquet_from_chunks() -> pd.DataFrame:
 
     last_sym = str(manifest.get("last_symbol") or "").strip()
     if not last_sym:
-        # Infer active quarterly NQ contract from latest timestamp (H=Mar, M=Jun, U=Sep, Z=Dec)
+        # Infer active quarterly ES contract from latest timestamp (H=Mar, M=Jun, U=Sep, Z=Dec)
         last_dt = pd.to_datetime(int(times[-1]), unit="s", utc=True)
         q_code = {1: "H", 2: "H", 3: "H", 4: "M", 5: "M", 6: "M", 7: "U", 8: "U", 9: "U", 10: "Z", 11: "Z", 12: "Z"}[last_dt.month]
-        last_sym = f"NQ{q_code}{last_dt.year % 10}"
+        last_sym = f"ES{q_code}{last_dt.year}"
 
     idx_utc = pd.to_datetime(times, unit="s", utc=True)
     idx_utc.name = "ts_event"
@@ -138,12 +161,12 @@ def update_from_databento() -> dict:
     if start_ts >= end_ts:
         return {"added_bars": 0, "last_utc": last_ts.isoformat(), "message": "이미 최신 상태입니다."}
 
-    print(f"Fetching GLBX.MDP3 NQ.FUT ohlcv-1m: {start_ts.isoformat()} -> {end_ts.isoformat()} ...")
+    print(f"Fetching GLBX.MDP3 ES.FUT ohlcv-1m: {start_ts.isoformat()} -> {end_ts.isoformat()} ...")
     try:
         store = client.timeseries.get_range(
             dataset="GLBX.MDP3",
             schema="ohlcv-1m",
-            symbols=["NQ.FUT"],
+            symbols=["ES.FUT"],
             stype_in="parent",
             start=start_ts.isoformat(),
             end=end_ts.isoformat(),
@@ -158,6 +181,7 @@ def update_from_databento() -> dict:
     outright_mask = new_df["symbol"].str.match(OUTRIGHT_PATTERN)
     new_df = new_df.loc[outright_mask, ["open", "high", "low", "close", "volume", "symbol"]].copy()
     new_df.index = pd.to_datetime(new_df.index, utc=True)
+    new_df["symbol"] = canonicalize_symbols(new_df["symbol"], new_df.index.tz_convert("America/New_York"))
     new_df.index.name = "ts_event"
     new_df = new_df.sort_index()
     new_df = new_df[new_df.index > last_ts]
@@ -245,11 +269,9 @@ def update_from_databento() -> dict:
     merged.to_parquet(PARQUET_PATH, compression="zstd", index=True)
     print(f"Appended {len(append_df):,} new 1m bars -> total {len(merged):,} bars (end: {merged.index[-1]})")
 
-    # Regenerate static 1m chunks, HTF binary files, VA pattern & CISD indexes
+    # Regenerate static 1m chunks and HTF binary files
     subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "export_static_chunks.py")], check=True)
     subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "export_htf.py")], check=True)
-    subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "build_va_patterns.py")], check=True)
-    subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "build_cisd_index.py")], check=True)
 
     return {
         "added_bars": int(len(append_df)),

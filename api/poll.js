@@ -1,6 +1,6 @@
 /**
  * Vercel Serverless Function: GET /api/poll?since=<unix_sec>
- * Cost-minimized 1-minute NQ continuous tail poller using Databento Historical HTTP API.
+ * Cost-minimized 1-minute ES continuous tail poller using Databento Historical HTTP API.
  *
  * Requires Vercel Environment Variable:
  *   DATABENTO_API_KEY
@@ -8,7 +8,7 @@
  * Cost safeguards:
  *  - Free metadata.get_dataset_range check before any paid timeseries call
  *  - Skips CME closed hours (Fri 17:00 ET -> Sun 18:00 ET, daily 17:00-18:00 ET)
- *  - Single continuous symbol (NQ.v.0) -> ~0.0000365 USD per 1m bar call
+ *  - Single continuous symbol (ES.v.0) -> ~0.0000365 USD per 1m bar call
  *  - In-memory warm-instance tail buffer + 60s Vercel Edge CDN cache (s-maxage=60)
  */
 
@@ -149,10 +149,10 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    // 2. Fetch continuous NQ.v.0 1m bars in NDJSON
+    // 2. Fetch continuous ES.v.0 1m bars in NDJSON
     const body = new URLSearchParams({
       dataset: DATASET,
-      symbols: "NQ.v.0",
+      symbols: "ES.v.0",
       stype_in: "continuous",
       schema: "ohlcv-1m",
       encoding: "json",

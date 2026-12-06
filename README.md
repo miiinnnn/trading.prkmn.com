@@ -1,6 +1,6 @@
 # trading with PRKMN
 
-Minimal NQ (E-mini Nasdaq-100 Futures) continuous chart viewer, previous-day Value Area pattern explorer, economic calendar, and Supabase-synced trading journal deployed on Vercel (`trading.prkmn.com`).
+Minimal ES (E-mini S&P 500 Futures) continuous chart viewer, economic calendar, community board, and Supabase-synced trading journal deployed on Vercel (`trading.prkmn.com`).
 
 ## Project Structure
 

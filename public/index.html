@@ -5,13 +5,24 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>trading with PRKMN</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=66" />
+  <link rel="stylesheet" href="/styles.css?v=70" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
   <div class="app-shell">
     <header class="top-bar">
-      <div class="brand-title">trading with PRKMN</div>
+      <div class="brand-logo" aria-label="trading with PRKMN">
+        <svg class="brand-mark" width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="0.75" y="0.75" width="22.5" height="22.5" rx="3" fill="#0c100e" stroke="#25312b" stroke-width="1.2" />
+          <line x1="8.2" y1="5.2" x2="8.2" y2="17.2" stroke="#8396b1" stroke-width="1.35" stroke-linecap="round" />
+          <rect x="6.4" y="8.2" width="3.6" height="6" rx="0.5" fill="#8396b1" />
+          <line x1="15.8" y1="4.4" x2="15.8" y2="16.4" stroke="#eef3f0" stroke-width="1.35" stroke-linecap="round" />
+          <rect x="14" y="6.8" width="3.6" height="6.6" rx="0.5" fill="#eef3f0" />
+          <path d="M4 18.6 Q 11 17.6 20 12.4" stroke="#089981" stroke-width="1.65" stroke-linecap="round" />
+        </svg>
+        <span class="brand-prefix">trading with</span>
+        <span class="brand-word">PRKMN</span>
+      </div>
       <div class="top-spacer"></div>
       <div class="clock-group">
         <span class="clock-item"><span class="clock-label">KST</span><span id="clock-kst" class="clock-time">--:--:--</span></span>
@@ -31,24 +42,6 @@
               <rect x="5" y="8" width="4" height="7" fill="currentColor" stroke="none" />
               <line x1="17" y1="4" x2="17" y2="20" />
               <rect x="15" y="10" width="4" height="6" fill="none" stroke="currentColor" stroke-width="1.6" />
-            </svg>
-          </button>
-
-          <button id="nav-search" class="side-btn" type="button" title="Profile">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <line x1="4" y1="4" x2="4" y2="20" />
-              <line x1="4" y1="6.5" x2="11" y2="6.5" />
-              <line x1="4" y1="10" x2="17" y2="10" />
-              <line x1="4" y1="13.5" x2="20" y2="13.5" />
-              <line x1="4" y1="17" x2="13" y2="17" />
-            </svg>
-          </button>
-
-          <button id="nav-cisd" class="side-btn" type="button" title="CISD">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="4 17 10 17 14 7 20 7" />
-              <polyline points="17 4 20 7 17 10" />
-              <line x1="4" y1="12" x2="20" y2="12" stroke-dasharray="2 2.5" opacity="0.55" />
             </svg>
           </button>
 
@@ -122,100 +115,6 @@
         <!-- Slide-over Side Panel (overlays chart from the left) -->
         <section id="side-drawer" class="side-drawer" aria-hidden="true">
           <div id="drawer-body" class="drawer-body">
-            <!-- Profile Panel (Minimal VA Touch Pattern Explorer) -->
-            <div id="panel-search" class="panel-view hidden">
-              <div class="panel-top">
-                <span class="panel-heading">Profile</span>
-                <div class="seg-group" id="pat-k-group">
-                  <button class="seg-btn active" type="button" data-k="all">All</button>
-                  <button class="seg-btn" type="button" data-k="0">0</button>
-                  <button class="seg-btn" type="button" data-k="1">1</button>
-                  <button class="seg-btn" type="button" data-k="2">2</button>
-                  <button class="seg-btn" type="button" data-k="3">3</button>
-                </div>
-              </div>
-
-              <div class="minimal-filters">
-                <div class="mfilter-row hidden" id="pat-sub-group"></div>
-                <div class="mfilter-row" id="pat-open-group">
-                  <span class="mfilter-label">시가</span>
-                  <button class="mfilter-btn active" type="button" data-oz="all">전체</button>
-                  <button class="mfilter-btn" type="button" data-oz="above">VAH 위</button>
-                  <button class="mfilter-btn" type="button" data-oz="inside">VA 안</button>
-                  <button class="mfilter-btn" type="button" data-oz="below">VAL 아래</button>
-                </div>
-                <div class="mfilter-row" id="pat-close-group">
-                  <span class="mfilter-label">종가</span>
-                  <button class="mfilter-btn active" type="button" data-cz="all">전체</button>
-                  <button class="mfilter-btn" type="button" data-cz="above">VAH 위</button>
-                  <button class="mfilter-btn" type="button" data-cz="inside">VA 안</button>
-                  <button class="mfilter-btn" type="button" data-cz="below">VAL 아래</button>
-                </div>
-                <div class="mfilter-row" id="pat-out-group">
-                  <span class="mfilter-label">이탈</span>
-                  <button class="mfilter-btn active" type="button" data-os="all">전체</button>
-                  <button class="mfilter-btn" type="button" data-os="asia">Asia</button>
-                  <button class="mfilter-btn" type="button" data-os="london">London</button>
-                  <button class="mfilter-btn" type="button" data-os="ny_am">NY AM</button>
-                  <button class="mfilter-btn" type="button" data-os="ny_pm">NY PM</button>
-                  <button class="mfilter-btn" type="button" data-os="none">없음</button>
-                </div>
-              </div>
-
-              <div class="list-wrap">
-                <div class="list-head pat-cols">
-                  <span>날짜</span>
-                  <span>패턴</span>
-                  <span>시가</span>
-                  <span>종가</span>
-                </div>
-                <div id="search-results" class="result-list">
-                  <div class="empty-state">불러오는 중…</div>
-                </div>
-              </div>
-            </div>
-
-            <!-- CISD Panel (1m Swing SL 1:3+ R:R Scanner) -->
-            <div id="panel-cisd" class="panel-view hidden">
-              <div class="panel-top">
-                <span class="panel-heading">CISD</span>
-              </div>
-
-              <div class="minimal-filters">
-                <div class="mfilter-row" id="cisd-side-group">
-                  <button class="mfilter-btn active" type="button" data-side="all">전체</button>
-                  <button class="mfilter-btn" type="button" data-side="long">Long</button>
-                  <button class="mfilter-btn" type="button" data-side="short">Short</button>
-                </div>
-                <div class="mfilter-row" id="cisd-sess-group">
-                  <button class="mfilter-btn active" type="button" data-sess="all">전체</button>
-                  <button class="mfilter-btn" type="button" data-sess="asia">Asia</button>
-                  <button class="mfilter-btn" type="button" data-sess="london">London</button>
-                  <button class="mfilter-btn" type="button" data-sess="ny_am">NY AM</button>
-                  <button class="mfilter-btn" type="button" data-sess="ny_pm">NY PM</button>
-                </div>
-                <div class="mfilter-row" id="cisd-rr-group">
-                  <button class="mfilter-btn active" type="button" data-rr="3">3R+</button>
-                  <button class="mfilter-btn" type="button" data-rr="4">4R+</button>
-                  <button class="mfilter-btn" type="button" data-rr="5">5R+</button>
-                  <button class="mfilter-btn" type="button" data-rr="7">7R+</button>
-                </div>
-              </div>
-
-              <div class="list-wrap">
-                <div class="list-head cisd-cols">
-                  <span>시각</span>
-                  <span>방향</span>
-                  <span>세션</span>
-                  <span>손절</span>
-                  <span>최대 R</span>
-                </div>
-                <div id="cisd-results" class="result-list">
-                  <div class="empty-state">불러오는 중…</div>
-                </div>
-              </div>
-            </div>
-
             <!-- Trades Panel (Chart-linked Trading Journal) -->
             <div id="panel-trades" class="panel-view hidden">
               <div class="panel-top">
@@ -550,6 +449,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="/config.js?v=2"></script>
-  <script src="/app.js?v=83"></script>
+  <script src="/app.js?v=87"></script>
 </body>
 </html>

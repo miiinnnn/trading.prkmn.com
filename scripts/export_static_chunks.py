@@ -1,5 +1,5 @@
 """
-Export continuous NQ 1m Parquet data into lightweight static binary chunks
+Export continuous ES 1m Parquet data into lightweight static binary chunks
 for 100% static deployment on Vercel (no backend server required).
 
 Binary format per bar (28 bytes, little-endian):
@@ -28,7 +28,7 @@ import pandas as pd
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-PARQUET_PATH = ROOT_DIR / "data" / "processed" / "nq_1m_continuous.parquet"
+PARQUET_PATH = ROOT_DIR / "data" / "processed" / "es_1m_continuous.parquet"
 OUT_DIR = ROOT_DIR / "public" / "data"
 CHUNK_BARS = 30_000
 
@@ -77,9 +77,9 @@ def main() -> None:
     records["volume"] = np.clip(df["volume"].to_numpy(dtype=np.int64), 0, 2**32 - 1).astype(np.uint32)
     records["ema"] = np.rint(ema * 100.0).astype(np.int32)
 
-    if OUT_DIR.exists():
-        shutil.rmtree(OUT_DIR)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
+    for old_chunk in OUT_DIR.glob("chunk_*.bin"):
+        old_chunk.unlink()
 
     chunks_meta: list[dict] = []
     total_bytes = 0

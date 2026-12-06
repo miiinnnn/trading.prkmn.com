@@ -15,18 +15,11 @@
     crosshair: "#9698a1",
     crosshairLabel: "#262626",
     dayBreak: "rgba(200, 204, 212, 0.24)",
-    svpPoc: "#e91e63",
-    svpVaLine: "#dbdbdb",
-    svpVaUp: "rgba(38, 198, 218, 0.40)",
-    svpVaDown: "rgba(236, 64, 122, 0.40)",
-    svpUp: "rgba(38, 198, 218, 0.20)",
-    svpDown: "rgba(236, 64, 122, 0.20)",
+    svpFill: "rgba(30, 86, 92, 0.70)",
     sessAsia: "rgba(41, 98, 255, 0.15)",
     sessLondon: "rgba(242, 54, 69, 0.15)",
     sessNyAm: "rgba(8, 153, 129, 0.15)",
     sessNyPm: "rgba(103, 58, 183, 0.15)",
-    patLine: "#dbdbdb",
-    patRing: "#f7f7f7",
   };
 
   // Killzone / Session Boxes in America/New_York (ET) minutes from midnight
@@ -38,7 +31,6 @@
   ];
 
   const SVP_ROWS = 100;
-  const SVP_VALUE_AREA_PCT = 0.70;
   const SVP_WIDTH_RATIO = 0.30;
 
   const LOAD_THRESHOLD = 1500;
@@ -452,7 +444,7 @@
     }
   }
 
-  // 3. Session Volume Profile Primitive (Row Size 100, 70% Value Area)
+  // 3. Session Volume Profile Primitive (Row Size 100, Total Volume)
   function computeSessionProfile(candles, startIdx, endIdx) {
     let minP = Infinity;
     let maxP = -Infinity;
@@ -465,8 +457,7 @@
     }
 
     const rowHeight = (maxP - minP) / SVP_ROWS;
-    const upVol = new Float64Array(SVP_ROWS);
-    const dnVol = new Float64Array(SVP_ROWS);
+    const totVol = new Float64Array(SVP_ROWS);
     let totalSessionVol = 0;
 
     for (let i = startIdx; i <= endIdx; i++) {
@@ -474,19 +465,17 @@
       const vol = c.volume || 0;
       if (vol <= 0) continue;
       totalSessionVol += vol;
-      const isUp = c.close >= c.open;
-      const target = isUp ? upVol : dnVol;
 
       const lo = c.low;
       const hi = c.high;
       if (hi <= lo) {
         const r = Math.max(0, Math.min(SVP_ROWS - 1, Math.floor((lo - minP) / rowHeight)));
-        target[r] += vol;
+        totVol[r] += vol;
       } else {
         const rStart = Math.max(0, Math.min(SVP_ROWS - 1, Math.floor((lo - minP) / rowHeight)));
         const rEnd = Math.max(0, Math.min(SVP_ROWS - 1, Math.floor((hi - minP) / rowHeight)));
         if (rStart === rEnd) {
-          target[rStart] += vol;
+          totVol[rStart] += vol;
         } else {
           const span = hi - lo;
           for (let r = rStart; r <= rEnd; r++) {
@@ -494,7 +483,7 @@
             const binHi = binLo + rowHeight;
             const overlap = Math.min(hi, binHi) - Math.max(lo, binLo);
             if (overlap > 0) {
-              target[r] += vol * (overlap / span);
+              totVol[r] += vol * (overlap / span);
             }
           }
         }
@@ -503,69 +492,18 @@
 
     if (totalSessionVol <= 0) return null;
 
-    const totVol = new Float64Array(SVP_ROWS);
-    let pocIdx = 0;
     let maxRowVol = 0;
     for (let r = 0; r < SVP_ROWS; r++) {
-      const tv = upVol[r] + dnVol[r];
-      totVol[r] = tv;
-      if (tv > maxRowVol) {
-        maxRowVol = tv;
-        pocIdx = r;
-      }
-    }
-
-    const targetVol = totalSessionVol * SVP_VALUE_AREA_PCT;
-    let vaLow = pocIdx;
-    let vaHigh = pocIdx;
-    let accVol = totVol[pocIdx];
-
-    while (accVol < targetVol && (vaLow > 0 || vaHigh < SVP_ROWS - 1)) {
-      const up1 = vaHigh + 1 < SVP_ROWS ? totVol[vaHigh + 1] : 0;
-      const up2 = vaHigh + 2 < SVP_ROWS ? totVol[vaHigh + 2] : 0;
-      const dn1 = vaLow - 1 >= 0 ? totVol[vaLow - 1] : 0;
-      const dn2 = vaLow - 2 >= 0 ? totVol[vaLow - 2] : 0;
-
-      const canUp = vaHigh < SVP_ROWS - 1;
-      const canDn = vaLow > 0;
-
-      if (canUp && (!canDn || up1 + up2 >= dn1 + dn2)) {
-        if (vaHigh + 1 < SVP_ROWS) {
-          vaHigh++;
-          accVol += totVol[vaHigh];
-        }
-        if (accVol < targetVol && vaHigh + 1 < SVP_ROWS) {
-          vaHigh++;
-          accVol += totVol[vaHigh];
-        }
-      } else if (canDn) {
-        if (vaLow - 1 >= 0) {
-          vaLow--;
-          accVol += totVol[vaLow];
-        }
-        if (accVol < targetVol && vaLow - 1 >= 0) {
-          vaLow--;
-          accVol += totVol[vaLow];
-        }
-      } else {
-        break;
-      }
+      if (totVol[r] > maxRowVol) maxRowVol = totVol[r];
     }
 
     return {
       startIdx,
       endIdx,
       minP,
-      maxP,
       rowHeight,
-      upVol,
-      dnVol,
+      totVol,
       maxRowVol,
-      pocPrice: minP + (pocIdx + 0.5) * rowHeight,
-      vahPrice: minP + (vaHigh + 1) * rowHeight,
-      valPrice: minP + vaLow * rowHeight,
-      vaLow,
-      vaHigh,
     };
   }
 
@@ -650,9 +588,9 @@
                 const ctx = scope.context;
                 const hRatio = scope.horizontalPixelRatio;
                 const vRatio = scope.verticalPixelRatio;
-                const viewW = scope.bitmapSize.width;
 
                 ctx.save();
+                ctx.fillStyle = COLORS.svpFill;
 
                 for (let s = 0; s < self._sessions.length; s++) {
                   const prof = self._sessions[s];
@@ -668,9 +606,8 @@
                   const maxBarW = sessionWidth * SVP_WIDTH_RATIO;
 
                   for (let r = 0; r < SVP_ROWS; r++) {
-                    const uVol = prof.upVol[r];
-                    const dVol = prof.dnVol[r];
-                    if (uVol <= 0 && dVol <= 0) continue;
+                    const totVol = prof.totVol[r];
+                    if (totVol <= 0) continue;
 
                     const binLo = prof.minP + r * prof.rowHeight;
                     const binHi = binLo + prof.rowHeight;
@@ -684,45 +621,10 @@
                     if (barH <= 0) barH = 1;
                     const drawH = barH >= 3 ? barH - 1 : barH;
 
-                    const upW = (uVol / prof.maxRowVol) * maxBarW;
-                    const dnW = (dVol / prof.maxRowVol) * maxBarW;
-                    const inVa = r >= prof.vaLow && r <= prof.vaHigh;
-
-                    if (upW > 0.25) {
-                      ctx.fillStyle = inVa ? COLORS.svpVaUp : COLORS.svpUp;
-                      ctx.fillRect(xStart, yTop, upW, drawH);
+                    const barW = (totVol / prof.maxRowVol) * maxBarW;
+                    if (barW > 0.25) {
+                      ctx.fillRect(xStart, yTop, barW, drawH);
                     }
-                    if (dnW > 0.25) {
-                      ctx.fillStyle = inVa ? COLORS.svpVaDown : COLORS.svpDown;
-                      ctx.fillRect(xStart + upW, yTop, dnW, drawH);
-                    }
-                  }
-
-                  const lineX0 = Math.max(0, xStart);
-                  const lineX1 = Math.min(viewW, xEnd);
-                  if (lineX1 <= lineX0) continue;
-
-                  ctx.lineWidth = 1;
-
-                  ctx.strokeStyle = COLORS.svpVaLine;
-                  for (const price of [prof.vahPrice, prof.valPrice]) {
-                    const yCss = self._series.priceToCoordinate(price);
-                    if (yCss === null) continue;
-                    const y = Math.round(yCss * vRatio) + 0.5;
-                    ctx.beginPath();
-                    ctx.moveTo(lineX0, y);
-                    ctx.lineTo(lineX1, y);
-                    ctx.stroke();
-                  }
-
-                  const pocYCss = self._series.priceToCoordinate(prof.pocPrice);
-                  if (pocYCss !== null) {
-                    const y = Math.round(pocYCss * vRatio) + 0.5;
-                    ctx.strokeStyle = COLORS.svpPoc;
-                    ctx.beginPath();
-                    ctx.moveTo(lineX0, y);
-                    ctx.lineTo(lineX1, y);
-                    ctx.stroke();
                   }
                 }
 
@@ -735,159 +637,7 @@
     }
   }
 
-  // 4. Previous-Day VAH/POC/VAL Extension Lines + Touch Sequence Markers (1, 2, 3)
-  class VaPatternHighlightPrimitive {
-    constructor() {
-      this._chart = null;
-      this._series = null;
-      this._requestUpdate = null;
-      this._candles = [];
-      this._day = null;
-    }
-
-    attached({ chart: c, series: s, requestUpdate }) {
-      this._chart = c;
-      this._series = s;
-      this._requestUpdate = requestUpdate;
-    }
-
-    detached() {
-      this._chart = null;
-      this._series = null;
-      this._requestUpdate = null;
-    }
-
-    setCandles(candles) {
-      this._candles = candles;
-      if (this._requestUpdate) this._requestUpdate();
-    }
-
-    setDay(dayRecord) {
-      this._day = dayRecord;
-      if (this._requestUpdate) this._requestUpdate();
-    }
-
-    paneViews() {
-      const self = this;
-      return [
-        {
-          zOrder: () => "top",
-          renderer: () => ({
-            draw(target) {
-              if (!self._day || !self._chart || !self._series || self._candles.length < 2) {
-                return;
-              }
-              const rec = self._day;
-              const timeScale = self._chart.timeScale();
-              const logicalRange = timeScale.getVisibleLogicalRange();
-              if (!logicalRange) return;
-
-              const idxToCssX = buildIndexToCssX(timeScale, logicalRange, self._candles);
-              if (!idxToCssX) return;
-
-              // Find target day session bar range & touch bar indices
-              let sessStartIdx = -1;
-              let sessEndIdx = -1;
-              const touchIndices = new Map();
-              for (let i = 0; i < self._candles.length; i++) {
-                const t = self._candles[i].time;
-                const dk = getTradingDayKey(t);
-                if (dk === rec.date) {
-                  if (sessStartIdx < 0) sessStartIdx = i;
-                  sessEndIdx = i;
-                }
-                for (let j = 0; j < rec.touches.length; j++) {
-                  if (t === rec.touches[j].ts) {
-                    touchIndices.set(j, i);
-                  }
-                }
-              }
-              if (sessStartIdx < 0) return;
-
-              // Apply B-ADJ offset if viewing RAW prices
-              let adjOff = 0;
-              if (!state.useAdj && state.manifest && state.manifest.adj_segments) {
-                const segs = state.manifest.adj_segments;
-                const refTs = self._candles[sessStartIdx].time;
-                adjOff = segs[0].offset;
-                for (let k = 1; k < segs.length; k++) {
-                  if (segs[k].start <= refTs) adjOff = segs[k].offset;
-                  else break;
-                }
-              }
-
-              const levels = [
-                { name: "VAH", px: rec.vah - adjOff, color: COLORS.patLine },
-                { name: "POC", px: rec.poc - adjOff, color: COLORS.svpPoc },
-                { name: "VAL", px: rec.val - adjOff, color: COLORS.patLine },
-              ];
-
-              target.useBitmapCoordinateSpace((scope) => {
-                const ctx = scope.context;
-                const hRatio = scope.horizontalPixelRatio;
-                const vRatio = scope.verticalPixelRatio;
-                const viewW = scope.bitmapSize.width;
-
-                const x0 = Math.max(0, idxToCssX(sessStartIdx - 0.5) * hRatio);
-                const x1 = Math.min(viewW, idxToCssX(sessEndIdx + 0.5) * hRatio);
-                if (x1 <= x0) return;
-
-                ctx.save();
-
-                // 1. Extended previous-day VAH, POC, VAL dashed lines across the session
-                ctx.lineWidth = 1;
-                ctx.setLineDash([4 * hRatio, 4 * hRatio]);
-                for (const lv of levels) {
-                  const yCss = self._series.priceToCoordinate(lv.px);
-                  if (yCss === null) continue;
-                  const y = Math.round(yCss * vRatio) + 0.5;
-                  ctx.strokeStyle = lv.color;
-                  ctx.beginPath();
-                  ctx.moveTo(x0, y);
-                  ctx.lineTo(x1, y);
-                  ctx.stroke();
-                }
-                ctx.setLineDash([]);
-
-                // 2. Numbered touch sequence markers (1, 2, 3)
-                const r = 7.5 * hRatio;
-                ctx.font = `600 ${Math.round(9.5 * vRatio)}px -apple-system, BlinkMacSystemFont, sans-serif`;
-                ctx.textAlign = "center";
-                ctx.textBaseline = "middle";
-
-                for (let j = 0; j < rec.touches.length; j++) {
-                  const barIdx = touchIndices.get(j);
-                  if (barIdx === undefined) continue;
-                  const tInfo = rec.touches[j];
-                  const yCss = self._series.priceToCoordinate(tInfo.px - adjOff);
-                  if (yCss === null) continue;
-
-                  const cx = idxToCssX(barIdx) * hRatio;
-                  const cy = yCss * vRatio;
-                  const ringColor = tInfo.lvl === "POC" ? COLORS.svpPoc : COLORS.patRing;
-
-                  ctx.fillStyle = COLORS.bg;
-                  ctx.strokeStyle = ringColor;
-                  ctx.lineWidth = 1.5 * hRatio;
-                  ctx.beginPath();
-                  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-                  ctx.fill();
-                  ctx.stroke();
-
-                  ctx.fillStyle = ringColor;
-                  ctx.fillText(String(j + 1), cx, cy + 0.5 * vRatio);
-                }
-
-                ctx.restore();
-              });
-            },
-          }),
-        },
-      ];
-    }
-  }
-
-  // 5. Trade Journal Entry/Exit Overlay Primitive
+  // 4. Trade Journal Entry/Exit Overlay Primitive
   class TradeOverlayPrimitive {
     constructor() {
       this._chart = null;
@@ -1182,178 +932,7 @@
     }
   }
 
-  // 5.5 CISD + Swing SL + 1:3 R:R Overlay Primitive
-  class CisdOverlayPrimitive {
-    constructor() {
-      this._chart = null;
-      this._series = null;
-      this._requestUpdate = null;
-      this._candles = [];
-      this._event = null;
-    }
-
-    attached({ chart: c, series: s, requestUpdate }) {
-      this._chart = c;
-      this._series = s;
-      this._requestUpdate = requestUpdate;
-    }
-
-    detached() {
-      this._chart = null;
-      this._series = null;
-      this._requestUpdate = null;
-    }
-
-    setCandles(candles) {
-      this._candles = candles;
-      if (this._requestUpdate) this._requestUpdate();
-    }
-
-    setEvent(ev) {
-      this._event = ev;
-      if (this._requestUpdate) this._requestUpdate();
-    }
-
-    paneViews() {
-      const self = this;
-      return [
-        {
-          zOrder: () => "top",
-          renderer: () => ({
-            draw(target) {
-              const ev = self._event;
-              if (!ev || !self._chart || !self._series || self._candles.length < 2) return;
-              const timeScale = self._chart.timeScale();
-              const logicalRange = timeScale.getVisibleLogicalRange();
-              if (!logicalRange) return;
-              const idxToCssX = buildIndexToCssX(timeScale, logicalRange, self._candles);
-              if (!idxToCssX) return;
-
-              // Find bar indices for runTs, entry ts, and maxTs (actual peak R bar)
-              const targetEndTs = ev.maxTs || ev.hit3Ts;
-              let runIdx = -1;
-              let entryIdx = -1;
-              let endIdx = -1;
-              const c = self._candles;
-              for (let i = 0; i < c.length; i++) {
-                const t = c[i].time;
-                if (runIdx < 0 && t >= ev.runTs) runIdx = i;
-                if (entryIdx < 0 && t >= ev.ts) entryIdx = i;
-                if (t <= targetEndTs) endIdx = i;
-              }
-              if (entryIdx < 0) return;
-              if (runIdx < 0) runIdx = entryIdx;
-              if (endIdx <= entryIdx) endIdx = Math.min(c.length - 1, entryIdx + 8);
-
-              const adjOff = getAdjOffsetAt(ev.ts);
-              const targetPx = ev.maxPx != null ? ev.maxPx : ev.tp3;
-              const yCisd = self._series.priceToCoordinate(ev.lvl - adjOff);
-              const yEntry = self._series.priceToCoordinate(ev.entry - adjOff);
-              const ySl = self._series.priceToCoordinate(ev.sl - adjOff);
-              const yTp = self._series.priceToCoordinate(targetPx - adjOff);
-              if (yEntry === null || ySl === null || yTp === null) return;
-
-              target.useBitmapCoordinateSpace((scope) => {
-                const ctx = scope.context;
-                const hRatio = scope.horizontalPixelRatio;
-                const vRatio = scope.verticalPixelRatio;
-
-                const xRun = idxToCssX(runIdx) * hRatio;
-                const xEnt = idxToCssX(entryIdx) * hRatio;
-                const xEnd = idxToCssX(endIdx) * hRatio;
-                const boxW = Math.max(18 * hRatio, xEnd - xEnt);
-
-                const ye = yEntry * vRatio;
-                const ysl = ySl * vRatio;
-                const ytp = yTp * vRatio;
-
-                ctx.save();
-
-                const riskTop = Math.min(ye, ysl);
-                const riskH = Math.abs(ysl - ye);
-                const rewTop = Math.min(ye, ytp);
-                const rewH = Math.abs(ytp - ye);
-                const borderW = Math.max(1.5, 1.5 * hRatio);
-
-                // Risk zone (SL) & Actual Max-R Reward zone — high contrast over SVP & Session boxes
-                ctx.fillStyle = "rgba(242, 54, 69, 0.24)";
-                ctx.fillRect(xEnt, riskTop, boxW, riskH);
-                ctx.strokeStyle = "rgba(255, 86, 98, 0.92)";
-                ctx.lineWidth = borderW;
-                ctx.strokeRect(xEnt, riskTop, boxW, riskH);
-
-                ctx.fillStyle = "rgba(8, 153, 129, 0.24)";
-                ctx.fillRect(xEnt, rewTop, boxW, rewH);
-                ctx.strokeStyle = "rgba(32, 198, 168, 0.95)";
-                ctx.lineWidth = borderW;
-                ctx.strokeRect(xEnt, rewTop, boxW, rewH);
-
-                // Crisp entry divider line
-                ctx.strokeStyle = "rgba(240, 244, 242, 0.92)";
-                ctx.lineWidth = borderW;
-                ctx.beginPath();
-                ctx.moveTo(xEnt, ye);
-                ctx.lineTo(xEnt + boxW, ye);
-                ctx.stroke();
-
-                const drawTag = (text, x, y, textColor, borderColor) => {
-                  ctx.font = `600 ${Math.round(10.5 * vRatio)}px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace`;
-                  const padX = 5 * hRatio;
-                  const tagH = 16 * vRatio;
-                  const tw = ctx.measureText(text).width;
-                  const bx = x;
-                  const by = y - tagH / 2;
-                  ctx.fillStyle = "rgba(12, 15, 14, 0.92)";
-                  ctx.fillRect(bx, by, tw + padX * 2, tagH);
-                  ctx.strokeStyle = borderColor;
-                  ctx.lineWidth = Math.max(1, hRatio);
-                  ctx.strokeRect(bx, by, tw + padX * 2, tagH);
-                  ctx.fillStyle = textColor;
-                  ctx.textBaseline = "middle";
-                  ctx.fillText(text, bx + padX, y + 0.5 * vRatio);
-                };
-
-                // CISD trigger level dashed line from run start to entry
-                if (yCisd !== null) {
-                  const yc = yCisd * vRatio;
-                  ctx.strokeStyle = "#f3f4f6";
-                  ctx.lineWidth = Math.max(1.5, 1.5 * hRatio);
-                  ctx.setLineDash([5 * hRatio, 3 * hRatio]);
-                  ctx.beginPath();
-                  ctx.moveTo(xRun, yc);
-                  ctx.lineTo(xEnt + 10 * hRatio, yc);
-                  ctx.stroke();
-                  ctx.setLineDash([]);
-                  drawTag("CISD", xRun, yc - 10 * vRatio, "#f3f4f6", "rgba(243, 244, 246, 0.55)");
-                }
-
-                // SL & Max-R high-contrast badge labels
-                const maxPt = Math.abs(targetPx - ev.entry);
-                drawTag(
-                  `SL -${ev.risk.toFixed(1)}pt`,
-                  xEnt + boxW + 6 * hRatio,
-                  ysl,
-                  "#ff6b76",
-                  "rgba(255, 86, 98, 0.85)"
-                );
-                drawTag(
-                  `${ev.rr.toFixed(1)}R (+${maxPt.toFixed(0)}pt)`,
-                  xEnt + boxW + 6 * hRatio,
-                  ytp,
-                  "#2ee6c5",
-                  "rgba(32, 198, 168, 0.9)"
-                );
-
-                ctx.restore();
-              });
-            },
-          }),
-        },
-      ];
-    }
-  }
-
-  // Attach in back-to-front order: Session Boxes -> Day Separator -> Session Volume Profile -> VA Pattern -> Trade Overlay -> CISD -> Drawings
+  // Attach in back-to-front order: Session Boxes -> Day Separator -> Session Volume Profile -> Trade Overlay -> Drawings
   const sessionBoxes = new SessionBoxPrimitive();
   candleSeries.attachPrimitive(sessionBoxes);
 
@@ -1363,14 +942,8 @@
   const svpPrimitive = new SessionVolumeProfilePrimitive();
   candleSeries.attachPrimitive(svpPrimitive);
 
-  const patternHighlight = new VaPatternHighlightPrimitive();
-  candleSeries.attachPrimitive(patternHighlight);
-
   const tradeOverlay = new TradeOverlayPrimitive();
   candleSeries.attachPrimitive(tradeOverlay);
-
-  const cisdOverlay = new CisdOverlayPrimitive();
-  candleSeries.attachPrimitive(cisdOverlay);
 
   const drawingOverlay = new DrawingOverlayPrimitive();
   candleSeries.attachPrimitive(drawingOverlay);
@@ -1591,9 +1164,7 @@
     sessionBoxes.setCandles(allowIntraday ? state.candles : []);
     daySeparator.setCandles(allowIntraday ? state.candles : []);
     svpPrimitive.setCandles(allowIntraday ? state.candles : []);
-    patternHighlight.setCandles(state.timeframe === "1m" ? state.candles : []);
     tradeOverlay.setCandles(allowIntraday ? state.candles : []);
-    cisdOverlay.setCandles(allowIntraday ? state.candles : []);
     drawingOverlay.setCandles(state.candles);
     syncOverlayVisibilityForTf();
   }
@@ -2140,19 +1711,15 @@
     });
   }
 
-  // Left sidebar & slide-over drawer (Chart / Search / Trades / News / Option)
+  // Left sidebar & slide-over drawer (Chart / Trades / News / Community / Option)
   const navChart = document.getElementById("nav-chart");
   const navButtons = {
-    search: document.getElementById("nav-search"),
-    cisd: document.getElementById("nav-cisd"),
     trades: document.getElementById("nav-trades"),
     news: document.getElementById("nav-news"),
     board: document.getElementById("nav-board"),
     option: document.getElementById("nav-option"),
   };
   const panelViews = {
-    search: document.getElementById("panel-search"),
-    cisd: document.getElementById("panel-cisd"),
     trades: document.getElementById("panel-trades"),
     news: document.getElementById("panel-news"),
     board: document.getElementById("panel-board"),
@@ -2161,7 +1728,7 @@
   const WIDE_PANELS = new Set(["trades"]);
   const sideDrawer = document.getElementById("side-drawer");
 
-  let activePanel = null; // null | "search" | "trades" | "news" | "option"
+  let activePanel = null; // null | "trades" | "news" | "board" | "option"
 
   // Option panel: latest data timestamp
   const elOptLastDate = document.getElementById("opt-last-date");
@@ -2243,7 +1810,6 @@
           sessionBoxes.setCandles(state.candles);
           daySeparator.setCandles(state.candles);
           svpPrimitive.setCandles(state.candles);
-          patternHighlight.setCandles(state.candles);
         } else if (INTRADAY_TFS.has(state.timeframe)) {
           renderAllSeries();
         }
@@ -2267,7 +1833,6 @@
     if (sideDrawer) {
       if (isOpen) {
         const boardExpanded = panelId === "board" && elBoardPaneMain && !elBoardPaneMain.classList.contains("collapsed");
-        sideDrawer.classList.toggle("medium", panelId === "search" || panelId === "cisd");
         sideDrawer.classList.toggle("wide", WIDE_PANELS.has(panelId));
         sideDrawer.classList.toggle("board-list-only", panelId === "board" && !boardExpanded);
         sideDrawer.classList.toggle("board-split", boardExpanded);
@@ -2282,11 +1847,7 @@
     for (const [id, btn] of Object.entries(navButtons)) {
       if (btn) btn.classList.toggle("active", panelId === id);
     }
-    if (panelId === "search") {
-      ensurePatternData();
-    } else if (panelId === "cisd") {
-      ensureCisdData();
-    } else if (panelId === "news") {
+    if (panelId === "news") {
       ensureNewsData();
     } else if (panelId === "trades") {
       renderTradesList();
@@ -2493,318 +2054,11 @@
     });
   }
 
-  // =========================================================================
-  // Previous-Day VAH/POC/VAL Touch Pattern Explorer (0 / 1 / 2 / 3 Touches)
-  // =========================================================================
-  const ZONE_LABELS = {
-    above: "VAH 위",
-    inside: "VA 안",
-    below: "VAL 아래",
-  };
-
-  const patState = {
-    allDays: null,
-    filtered: [],
-    k: "all",          // "all" | "0" | "1" | "2" | "3"
-    subPat: "all",     // "all" | specific pattern name
-    openZone: "all",   // "all" | "above" | "inside" | "below"
-    closeZone: "all",  // "all" | "above" | "inside" | "below"
-    outSess: "all",    // "all" | "asia" | "london" | "ny_am" | "ny_pm" | "none"
-    visibleCount: 150,
-    selectedIdx: -1,
-  };
-
-  const elPatSubGroup = document.getElementById("pat-sub-group");
-  const elPatStatCnt = document.getElementById("stat-pat-cnt");
-  const elSearchResults = document.getElementById("search-results");
-
-  async function ensurePatternData() {
-    if (patState.allDays !== null) return true;
-    setLoading(true);
-    try {
-      const res = await fetch(`/data/va_patterns.json?t=${Date.now()}`, { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status} for va_patterns.json`);
-      const data = await res.json();
-      patState.allDays = data.days || [];
-      rebuildSubPatternChips();
-      applyPatternFilters();
-      return true;
-    } catch (err) {
-      console.error("Failed to load VA pattern data:", err);
-      if (elSearchResults) {
-        elSearchResults.innerHTML = '<div class="empty-state">데이터를 불러오지 못했습니다.</div>';
-      }
-      return false;
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  function rebuildSubPatternChips() {
-    if (!elPatSubGroup || !patState.allDays) return;
-    if (patState.k === "all") {
-      elPatSubGroup.classList.add("hidden");
-      elPatSubGroup.innerHTML = "";
-      return;
-    }
-
-    const kNum = Number(patState.k);
-    const counts = new Map();
-    for (const d of patState.allDays) {
-      if (d.k !== kNum) continue;
-      counts.set(d.pat, (counts.get(d.pat) || 0) + 1);
-    }
-    const sortedPats = [...counts.entries()]
-      .filter(([, cnt]) => cnt >= 5)
-      .sort((a, b) => b[1] - a[1]);
-
-    const frag = document.createDocumentFragment();
-    const lbl = document.createElement("span");
-    lbl.className = "mfilter-label";
-    lbl.textContent = "패턴";
-    frag.appendChild(lbl);
-
-    const allBtn = document.createElement("button");
-    allBtn.type = "button";
-    allBtn.className = "mfilter-btn" + (patState.subPat === "all" ? " active" : "");
-    allBtn.dataset.pat = "all";
-    allBtn.textContent = "전체";
-    frag.appendChild(allBtn);
-
-    for (const [patName] of sortedPats) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "mfilter-btn" + (patState.subPat === patName ? " active" : "");
-      btn.dataset.pat = patName;
-      btn.textContent = patName;
-      frag.appendChild(btn);
-    }
-
-    elPatSubGroup.innerHTML = "";
-    elPatSubGroup.appendChild(frag);
-    elPatSubGroup.classList.remove("hidden");
-  }
-
-  function applyPatternFilters() {
-    if (!patState.allDays) return;
-    const list = patState.allDays.filter((d) => {
-      if (patState.k !== "all" && d.k !== Number(patState.k)) return false;
-      if (patState.subPat !== "all" && d.pat !== patState.subPat) return false;
-      if (patState.openZone !== "all" && d.openZone !== patState.openZone) return false;
-      if (patState.closeZone !== "all" && d.closeZone !== patState.closeZone) return false;
-      if (patState.outSess !== "all" && (d.outSess || "none") !== patState.outSess) return false;
-      return true;
-    });
-    patState.filtered = list;
-    patState.visibleCount = 150;
-    patState.selectedIdx = -1;
-    renderPatternList();
-  }
-
-  function renderPatternList() {
-    const list = patState.filtered;
-    if (!elSearchResults) return;
-
-    if (elPatStatCnt) elPatStatCnt.textContent = list.length.toLocaleString();
-
-    if (list.length === 0) {
-      elSearchResults.innerHTML = '<div class="empty-state">조건에 맞는 날짜가 없습니다.</div>';
-      return;
-    }
-
-    const frag = document.createDocumentFragment();
-    const limit = Math.min(list.length, patState.visibleCount);
-
-    for (let i = 0; i < limit; i++) {
-      const d = list[i];
-      const row = document.createElement("div");
-      row.className = "pat-row" + (patState.selectedIdx === i ? " selected" : "");
-      row.dataset.idx = String(i);
-
-      const ozLabel = ZONE_LABELS[d.openZone] || d.openZone;
-      const czLabel = ZONE_LABELS[d.closeZone] || d.closeZone;
-
-      row.innerHTML = `
-        <span class="mono">${d.date.slice(2)}</span>
-        <span class="pat-name" title="${d.pat}">${d.pat}</span>
-        <span class="res-sub">${ozLabel}</span>
-        <span class="res-sub">${czLabel}</span>
-      `;
-      frag.appendChild(row);
-    }
-
-    if (limit < list.length) {
-      const moreBtn = document.createElement("button");
-      moreBtn.type = "button";
-      moreBtn.className = "load-more-btn";
-      moreBtn.textContent = `더 보기 (${limit} / ${list.length.toLocaleString()})`;
-      moreBtn.addEventListener("click", () => {
-        patState.visibleCount += 200;
-        renderPatternList();
-      });
-      frag.appendChild(moreBtn);
-    }
-
-    elSearchResults.innerHTML = "";
-    elSearchResults.appendChild(frag);
-  }
-
-  // Jump chart to previous day + selected pattern day, framed right of the side drawer
-  async function selectPatternDay(idx) {
-    if (idx < 0 || idx >= patState.filtered.length || !state.manifest) return;
-    if (state.timeframe !== "1m") {
-      await switchTimeframe("1m", false);
-    }
-    const rec = patState.filtered[idx];
-    patState.selectedIdx = idx;
-
-    if (elSearchResults) {
-      let selectedEl = null;
-      elSearchResults.querySelectorAll(".pat-row").forEach((r) => {
-        const isMatch = Number(r.dataset.idx) === idx;
-        r.classList.toggle("selected", isMatch);
-        if (isMatch) selectedEl = r;
-      });
-      if (selectedEl) {
-        selectedEl.scrollIntoView({ block: "nearest" });
-      }
-    }
-
-    const totalChunks = state.manifest.chunks.length;
-    const c0 = Math.max(0, Math.min(rec.prevChunk, rec.chunk));
-    const c1 = Math.min(totalChunks - 1, Math.max(rec.prevChunk, rec.chunk));
-
-    const alreadyLoaded = c0 >= state.loadedStartChunk && c1 <= state.loadedEndChunk;
-    if (!alreadyLoaded) {
-      setLoading(true);
-      try {
-        let allCandles = [];
-        let allEmas = [];
-        for (let ci = c0; ci <= c1; ci++) {
-          const { candles, emas } = await fetchChunk(ci);
-          allCandles = allCandles.concat(candles);
-          allEmas = allEmas.concat(emas);
-        }
-        state.loadedStartChunk = c0;
-        state.loadedEndChunk = c1;
-        state.adjCandles = allCandles;
-        state.adjEmas = allEmas;
-        renderAllSeries();
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    patternHighlight.setDay(rec);
-
-    const candles = state.candles;
-    let pStart = -1;
-    let cEnd = -1;
-    for (let i = 0; i < candles.length; i++) {
-      const dk = getTradingDayKey(candles[i].time);
-      if (dk === rec.prevDate && pStart < 0) pStart = i;
-      if (dk === rec.date) cEnd = i;
-    }
-    if (pStart < 0 || cEnd < 0) return;
-
-    const len = cEnd - pStart + 1;
-    const priceAxisW = 68;
-    const plotW = Math.max(300, elChart.clientWidth - priceAxisW);
-    const drawerOpen = sideDrawer && sideDrawer.classList.contains("open");
-    const drawerW = drawerOpen ? sideDrawer.offsetWidth : 0;
-    const visibleW = Math.max(160, plotW - drawerW);
-
-    const targetPx = visibleW * 0.86;
-    const barPx = targetPx / len;
-    const sideMarginPx = visibleW * 0.07;
-    const padLeft = (drawerW + sideMarginPx) / barPx;
-    const padRight = sideMarginPx / barPx;
-
-    chart.priceScale("right").applyOptions({
-      autoScale: true,
-      scaleMargins: { top: 0.20, bottom: 0.20 },
-    });
-    chart.timeScale().setVisibleLogicalRange({
-      from: pStart - padLeft,
-      to: cEnd + padRight,
-    });
-  }
-
-  // Bind touch count (All / 0 / 1 / 2 / 3), sub-pattern, close zone, and row click
-  const elPatKGroup = document.getElementById("pat-k-group");
-  if (elPatKGroup) {
-    elPatKGroup.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-k]");
-      if (!btn) return;
-      patState.k = btn.dataset.k;
-      patState.subPat = "all";
-      rebuildSubPatternChips();
-      applyPatternFilters();
-    });
-  }
-
-  if (elPatSubGroup) {
-    elPatSubGroup.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-pat]");
-      if (!btn) return;
-      elPatSubGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      patState.subPat = btn.dataset.pat;
-      applyPatternFilters();
-    });
-  }
-
-  const elPatOpenGroup = document.getElementById("pat-open-group");
-  if (elPatOpenGroup) {
-    elPatOpenGroup.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-oz]");
-      if (!btn) return;
-      elPatOpenGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      patState.openZone = btn.dataset.oz;
-      applyPatternFilters();
-    });
-  }
-
-  const elPatCloseGroup = document.getElementById("pat-close-group");
-  if (elPatCloseGroup) {
-    elPatCloseGroup.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-cz]");
-      if (!btn) return;
-      elPatCloseGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      patState.closeZone = btn.dataset.cz;
-      applyPatternFilters();
-    });
-  }
-
-  const elPatOutGroup = document.getElementById("pat-out-group");
-  if (elPatOutGroup) {
-    elPatOutGroup.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-os]");
-      if (!btn) return;
-      elPatOutGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      patState.outSess = btn.dataset.os;
-      applyPatternFilters();
-    });
-  }
-
-  if (elSearchResults) {
-    elSearchResults.addEventListener("click", (e) => {
-      const row = e.target.closest(".pat-row");
-      if (!row) return;
-      selectPatternDay(Number(row.dataset.idx));
-    });
-  }
-
-  // Full chart reset: clear Search, CISD & Trade overlay markers + return to latest session
+  // Full chart reset: clear Trade overlay markers + return to latest session
   async function resetChartView() {
-    patternHighlight.setDay(null);
-    cisdOverlay.setEvent(null);
     tradeOverlay.setTrade(null);
     stopTradePicking();
-    patState.selectedIdx = -1;
     tradeState.selectedIdx = -1;
-    if (elSearchResults) {
-      elSearchResults.querySelectorAll(".pat-row").forEach((r) => r.classList.remove("selected"));
-    }
     if (elTradesList) {
       elTradesList.querySelectorAll(".trade-row").forEach((r) => r.classList.remove("selected"));
     }
@@ -3999,23 +3253,6 @@
         return;
       }
     }
-    if (activePanel === "search" && patState.filtered.length > 0 && !e.altKey && !e.ctrlKey && !e.metaKey) {
-      if (e.key === "ArrowDown") {
-        e.preventDefault();
-        const next = Math.min(patState.filtered.length - 1, patState.selectedIdx + 1);
-        if (next >= patState.visibleCount) {
-          patState.visibleCount += 200;
-          renderPatternList();
-        }
-        selectPatternDay(next);
-        return;
-      }
-      if (e.key === "ArrowUp" && patState.selectedIdx > 0) {
-        e.preventDefault();
-        selectPatternDay(patState.selectedIdx - 1);
-        return;
-      }
-    }
     if (
       activePanel === "trades" &&
       elTradeForm &&
@@ -4876,252 +4113,6 @@
       if (last.type === "stroke") drawState.strokes.pop();
       else if (last.type === "emoji") drawState.emojis.pop();
       drawingOverlay.setDrawings(drawState.strokes, drawState.emojis);
-    }
-  });
-
-  // =========================================================================
-  // CISD Scanner Panel (Swing SL 1:3+ R:R Historical Setups)
-  // =========================================================================
-  const cisdState = {
-    byTf: null,
-    tf: "1m",        // 1m only
-    side: "all",     // "all" | "long" | "short"
-    sess: "all",     // "all" | "asia" | "london" | "ny_am" | "ny_pm"
-    minRr: 3,        // 3 | 4 | 5 | 7
-    filtered: [],
-    visibleCount: 150,
-    selectedIdx: -1,
-  };
-
-  const elCisdResults = document.getElementById("cisd-results");
-  const elCisdTfGroup = document.getElementById("cisd-tf-group");
-  const elCisdSideGroup = document.getElementById("cisd-side-group");
-  const elCisdSessGroup = document.getElementById("cisd-sess-group");
-  const elCisdRrGroup = document.getElementById("cisd-rr-group");
-
-  async function ensureCisdData() {
-    if (cisdState.byTf !== null) return true;
-    setLoading(true);
-    try {
-      const res = await fetch(`/data/cisd_index.json?t=${Date.now()}`, { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status} for cisd_index.json`);
-      const data = await res.json();
-      cisdState.byTf = data.byTf || {};
-      applyCisdFilters();
-      return true;
-    } catch (err) {
-      console.error("Failed to load CISD index:", err);
-      if (elCisdResults) {
-        elCisdResults.innerHTML = '<div class="empty-state">CISD 데이터를 불러오지 못했습니다.</div>';
-      }
-      return false;
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  function applyCisdFilters() {
-    if (!cisdState.byTf) return;
-    const base = cisdState.byTf[cisdState.tf] || [];
-    cisdState.filtered = base.filter((ev) => {
-      if (cisdState.side !== "all" && ev.side !== cisdState.side) return false;
-      if (cisdState.sess !== "all" && ev.sess !== cisdState.sess) return false;
-      if (ev.rr < cisdState.minRr) return false;
-      return true;
-    });
-    cisdState.visibleCount = 150;
-    cisdState.selectedIdx = -1;
-    renderCisdList();
-  }
-
-  function renderCisdList() {
-    if (!elCisdResults) return;
-    const list = cisdState.filtered;
-    if (list.length === 0) {
-      elCisdResults.innerHTML = '<div class="empty-state">조건에 맞는 CISD 구간이 없습니다.</div>';
-      return;
-    }
-    const frag = document.createDocumentFragment();
-    const limit = Math.min(list.length, cisdState.visibleCount);
-    for (let i = 0; i < limit; i++) {
-      const ev = list[i];
-      const row = document.createElement("div");
-      row.className = "cisd-row" + (cisdState.selectedIdx === i ? " selected" : "");
-      row.dataset.idx = String(i);
-
-      const p = formatDateParts(ev.ts);
-      const dtStr = `${p.year.slice(2)}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
-      const sideLabel = ev.side === "short" ? "Short" : "Long";
-      const sideCls = ev.side === "short" ? "res-neg" : "res-pos";
-      const sessLabel = TRADE_SESS_LABELS[ev.sess] || "—";
-
-      row.innerHTML = `
-        <span class="mono">${dtStr}</span>
-        <span class="${sideCls}">${sideLabel}</span>
-        <span class="res-sub">${sessLabel}</span>
-        <span class="mono res-sub">-${ev.risk.toFixed(0)}pt</span>
-        <span class="mono cisd-rr">${ev.rr.toFixed(1)}R</span>
-      `;
-      frag.appendChild(row);
-    }
-
-    if (limit < list.length) {
-      const moreBtn = document.createElement("button");
-      moreBtn.type = "button";
-      moreBtn.className = "load-more-btn";
-      moreBtn.textContent = `더 보기 (${limit} / ${list.length.toLocaleString()})`;
-      moreBtn.addEventListener("click", () => {
-        cisdState.visibleCount += 200;
-        renderCisdList();
-      });
-      frag.appendChild(moreBtn);
-    }
-
-    elCisdResults.innerHTML = "";
-    elCisdResults.appendChild(frag);
-  }
-
-  async function selectCisdEvent(idx) {
-    if (idx < 0 || idx >= cisdState.filtered.length || !state.manifest) return;
-    const ev = cisdState.filtered[idx];
-    cisdState.selectedIdx = idx;
-
-    if (elCisdResults) {
-      let selEl = null;
-      elCisdResults.querySelectorAll(".cisd-row").forEach((r) => {
-        const isMatch = Number(r.dataset.idx) === idx;
-        r.classList.toggle("selected", isMatch);
-        if (isMatch) selEl = r;
-      });
-      if (selEl) selEl.scrollIntoView({ block: "nearest" });
-    }
-
-    // Switch chart to the CISD event's timeframe without resetting view
-    if (state.timeframe !== ev.tf) {
-      await switchTimeframe(ev.tf, false);
-    }
-
-    const totalChunks = state.manifest.chunks.length;
-    const padChunks = ev.tf === "15m" ? 1 : 0;
-    const c0 = Math.max(0, ev.chunk - padChunks);
-    const c1 = Math.min(totalChunks - 1, ev.chunk + 1);
-    const alreadyLoaded = c0 >= state.loadedStartChunk && c1 <= state.loadedEndChunk;
-    if (!alreadyLoaded) {
-      setLoading(true);
-      try {
-        let allCandles = [];
-        let allEmas = [];
-        for (let ci = c0; ci <= c1; ci++) {
-          const { candles, emas } = await fetchChunk(ci);
-          allCandles = allCandles.concat(candles);
-          allEmas = allEmas.concat(emas);
-        }
-        state.loadedStartChunk = c0;
-        state.loadedEndChunk = c1;
-        state.adjCandles = allCandles;
-        state.adjEmas = allEmas;
-        renderAllSeries();
-      } finally {
-        setLoading(false);
-      }
-    }
-
-    patternHighlight.setDay(null);
-    cisdOverlay.setEvent(ev);
-
-    const candles = state.candles;
-    const endTargetTs = ev.maxTs || ev.hit3Ts;
-    let eIdx = -1;
-    let hIdx = -1;
-    for (let i = 0; i < candles.length; i++) {
-      const t = candles[i].time;
-      if (eIdx < 0 && t >= ev.ts) eIdx = i;
-      if (t <= endTargetTs) hIdx = i;
-    }
-    if (eIdx < 0) return;
-    if (hIdx < eIdx) hIdx = eIdx + 12;
-
-    const span = Math.max(50, (hIdx - eIdx + 1) * 2.4);
-    const center = (eIdx + hIdx) * 0.5;
-    const fromBar = center - span * 0.5;
-    const toBar = center + span * 0.5;
-
-    const priceAxisW = 68;
-    const plotW = Math.max(300, elChart.clientWidth - priceAxisW);
-    const drawerOpen = sideDrawer && sideDrawer.classList.contains("open");
-    const drawerW = drawerOpen ? sideDrawer.offsetWidth : 0;
-    const visibleW = Math.max(160, plotW - drawerW);
-    const targetPx = visibleW * 0.80;
-    const barPx = targetPx / span;
-    const padLeft = (drawerW + visibleW * 0.10) / barPx;
-    const padRight = (visibleW * 0.10) / barPx;
-
-    chart.priceScale("right").applyOptions({
-      autoScale: true,
-      scaleMargins: { top: 0.18, bottom: 0.18 },
-    });
-    chart.timeScale().setVisibleLogicalRange({
-      from: fromBar - padLeft,
-      to: toBar + padRight,
-    });
-  }
-
-  if (elCisdTfGroup) {
-    elCisdTfGroup.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-tf]");
-      if (!btn) return;
-      cisdState.tf = btn.dataset.tf;
-      applyCisdFilters();
-    });
-  }
-  if (elCisdSideGroup) {
-    elCisdSideGroup.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-side]");
-      if (!btn) return;
-      elCisdSideGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      cisdState.side = btn.dataset.side;
-      applyCisdFilters();
-    });
-  }
-  if (elCisdSessGroup) {
-    elCisdSessGroup.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-sess]");
-      if (!btn) return;
-      elCisdSessGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      cisdState.sess = btn.dataset.sess;
-      applyCisdFilters();
-    });
-  }
-  if (elCisdRrGroup) {
-    elCisdRrGroup.addEventListener("click", (e) => {
-      const btn = e.target.closest("button[data-rr]");
-      if (!btn) return;
-      elCisdRrGroup.querySelectorAll(".mfilter-btn").forEach((b) => b.classList.toggle("active", b === btn));
-      cisdState.minRr = Number(btn.dataset.rr) || 3;
-      applyCisdFilters();
-    });
-  }
-  if (elCisdResults) {
-    elCisdResults.addEventListener("click", (e) => {
-      const row = e.target.closest(".cisd-row");
-      if (!row) return;
-      selectCisdEvent(Number(row.dataset.idx));
-    });
-  }
-
-  window.addEventListener("keydown", (e) => {
-    if (activePanel !== "cisd" || cisdState.filtered.length === 0 || e.altKey || e.ctrlKey || e.metaKey) return;
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      const next = Math.min(cisdState.filtered.length - 1, cisdState.selectedIdx + 1);
-      if (next >= cisdState.visibleCount) {
-        cisdState.visibleCount = next + 100;
-        renderCisdList();
-      }
-      selectCisdEvent(next);
-    } else if (e.key === "ArrowUp" && cisdState.selectedIdx > 0) {
-      e.preventDefault();
-      selectCisdEvent(cisdState.selectedIdx - 1);
     }
   });
 
