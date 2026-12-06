@@ -993,7 +993,7 @@
     const isTail = chunkIdx >= state.manifest.chunks.length - 2;
     const url = isTail
       ? `/data/${info.file}?v=${state.manifest.end_time}`
-      : `/data/${info.file}`;
+      : `/data/${info.file}?v=${info.start}_${info.end}`;
     const res = await fetch(url, isTail ? { cache: "no-store" } : undefined);
     if (!res.ok) throw new Error(`HTTP ${res.status} for ${info.file}`);
     const buf = await res.arrayBuffer();
