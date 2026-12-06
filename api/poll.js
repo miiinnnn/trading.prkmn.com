@@ -64,8 +64,8 @@ function mergeTailBars(newBars) {
   for (const b of tailBars) byTs.set(b.t, b);
   for (const b of newBars) byTs.set(b.t, b);
   tailBars = [...byTs.values()].sort((a, b) => a.t - b.t);
-  if (tailBars.length > 2000) {
-    tailBars = tailBars.slice(tailBars.length - 2000);
+  if (tailBars.length > 7500) {
+    tailBars = tailBars.slice(tailBars.length - 7500);
     tailStartSec = tailBars[0].t;
   }
 }
@@ -120,7 +120,11 @@ module.exports = async function handler(req, res) {
       });
     }
     const rangeJson = await rangeRes.json();
-    const availEndIso = rangeJson.end;
+    const availEndIso =
+      (rangeJson.schema &&
+        rangeJson.schema["ohlcv-1m"] &&
+        rangeJson.schema["ohlcv-1m"].end) ||
+      rangeJson.end;
     const availEndSec = Math.floor(Date.parse(availEndIso) / 1000);
     lastPollMs = nowMs;
 
@@ -137,8 +141,8 @@ module.exports = async function handler(req, res) {
     if (tailBars.length > 0 && since >= tailStartSec - 60) {
       fetchStartSec = Math.max(since + 60, tailBars[tailBars.length - 1].t + 60);
     } else {
-      // Cap catch-up window to 48 hours max to keep cost tiny
-      fetchStartSec = Math.max(since + 60, availEndSec - 48 * 3600);
+      // Cap catch-up window to 5 days (120h) to bridge weekends/holidays safely
+      fetchStartSec = Math.max(since + 60, availEndSec - 120 * 3600);
     }
 
     if (fetchStartSec >= availEndSec) {
@@ -170,10 +174,9 @@ module.exports = async function handler(req, res) {
     });
 
     if (!dataRes.ok) {
-      const errText = await dataRes.text().catch(() => "");
       return res.status(200).json({
         ok: false,
-        error: `Databento timeseries HTTP ${dataRes.status}: ${errText.slice(0, 120)}`,
+        error: `Databento timeseries HTTP ${dataRes.status}`,
         bars: tailBars.filter((b) => b.t > since),
       });
     }
@@ -215,10 +218,10 @@ module.exports = async function handler(req, res) {
       availEnd: availEndIso,
       bars: tailBars.filter((b) => b.t > since),
     });
-  } catch (err) {
+  } catch (_) {
     return res.status(200).json({
       ok: false,
-      error: err instanceof Error ? err.message : "poll error",
+      error: "데이터 조회 중 일시적인 오류가 발생했습니다.",
       bars: tailBars.filter((b) => b.t > since),
     });
   }

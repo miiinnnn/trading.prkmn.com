@@ -1,6 +1,8 @@
 -- trading with PRKMN — Free Board Schema (Anonymous + Verified Member IDs)
 -- Supabase Dashboard -> SQL Editor -> New query -> 전체 붙여넣고 Run
 
+create extension if not exists pgcrypto with schema extensions;
+
 create table if not exists public.board_posts (
   id bigserial primary key,
   user_id uuid references auth.users(id) on delete set null,
@@ -31,13 +33,13 @@ alter table public.board_posts drop constraint if exists board_posts_content_che
 alter table public.board_posts add constraint board_posts_content_check
   check (char_length(trim(content)) between 0 and 5000);
 
--- Public Storage bucket for pasted board images (max 5MB, image MIME types only)
+-- Public Storage bucket for pasted board images (max 2MB, image MIME types only)
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)
 values (
   'board-images',
   'board-images',
   true,
-  5242880,
+  2097152,
   array['image/png', 'image/jpeg', 'image/webp', 'image/gif']
 )
 on conflict (id) do update
@@ -55,7 +57,10 @@ drop policy if exists "Anyone can upload board images" on storage.objects;
 create policy "Anyone can upload board images"
   on storage.objects for insert
   to anon, authenticated
-  with check (bucket_id = 'board-images');
+  with check (
+    bucket_id = 'board-images'
+    and name ~ '^[0-9]+_[a-z0-9]+\.(jpg|jpeg|png|webp|gif)$'
+  );
 
 create index if not exists idx_board_posts_created on public.board_posts (created_at desc);
 create index if not exists idx_board_comments_post on public.board_comments (post_id, created_at asc);
@@ -126,6 +131,13 @@ begin
   if coalesce(array_length(clean_imgs, 1), 0) > 5 then
     raise exception '이미지는 최대 5장까지 첨부할 수 있습니다.';
   end if;
+  if exists (
+    select 1
+    from unnest(clean_imgs) as u
+    where u !~ '^https://vxxbsauhveuplvvwczof\.supabase\.co/storage/v1/object/public/board-images/[0-9]+_[a-z0-9]+\.(jpg|jpeg|png|webp|gif)$'
+  ) then
+    raise exception '허용되지 않은 이미지 경로입니다.';
+  end if;
 
   if uid is not null then
     final_author := left(split_part(coalesce(auth.jwt()->>'email', ''), '@', 1), 20);
@@ -137,11 +149,11 @@ begin
     if char_length(trim(coalesce(p_author, ''))) < 1 then
       raise exception '닉네임을 입력해주세요.';
     end if;
-    if char_length(coalesce(p_password, '')) < 2 then
-      raise exception '비밀번호는 2자 이상 입력해주세요.';
+    if char_length(coalesce(p_password, '')) < 4 then
+      raise exception '비밀번호는 4자 이상 입력해주세요.';
     end if;
     final_author := left(trim(p_author), 20);
-    final_hash := encode(sha256(convert_to(p_password, 'utf8')), 'hex');
+    final_hash := extensions.crypt(p_password, extensions.gen_salt('bf', 10));
   end if;
 
   insert into public.board_posts (user_id, author, pw_hash, title, content, images)
@@ -185,6 +197,13 @@ begin
   if coalesce(array_length(clean_imgs, 1), 0) > 5 then
     raise exception '이미지는 최대 5장까지 첨부할 수 있습니다.';
   end if;
+  if exists (
+    select 1
+    from unnest(clean_imgs) as u
+    where u !~ '^https://vxxbsauhveuplvvwczof\.supabase\.co/storage/v1/object/public/board-images/[0-9]+_[a-z0-9]+\.(jpg|jpeg|png|webp|gif)$'
+  ) then
+    raise exception '허용되지 않은 이미지 경로입니다.';
+  end if;
 
   update public.board_posts
   set
@@ -197,7 +216,10 @@ begin
       or (
         user_id is null
         and pw_hash <> ''
-        and pw_hash = encode(sha256(convert_to(coalesce(p_password, ''), 'utf8')), 'hex')
+        and (
+          (pw_hash like '$2%' and pw_hash = extensions.crypt(coalesce(p_password, ''), pw_hash))
+          or pw_hash = encode(sha256(convert_to(coalesce(p_password, ''), 'utf8')), 'hex')
+        )
       )
     );
 
@@ -226,7 +248,10 @@ begin
       or (
         user_id is null
         and pw_hash <> ''
-        and pw_hash = encode(sha256(convert_to(coalesce(p_password, ''), 'utf8')), 'hex')
+        and (
+          (pw_hash like '$2%' and pw_hash = extensions.crypt(coalesce(p_password, ''), pw_hash))
+          or pw_hash = encode(sha256(convert_to(coalesce(p_password, ''), 'utf8')), 'hex')
+        )
       )
     );
   get diagnostics deleted_count = row_count;
@@ -265,11 +290,11 @@ begin
     if char_length(trim(coalesce(p_author, ''))) < 1 then
       raise exception '닉네임을 입력해주세요.';
     end if;
-    if char_length(coalesce(p_password, '')) < 2 then
-      raise exception '비밀번호는 2자 이상 입력해주세요.';
+    if char_length(coalesce(p_password, '')) < 4 then
+      raise exception '비밀번호는 4자 이상 입력해주세요.';
     end if;
     final_author := left(trim(p_author), 20);
-    final_hash := encode(sha256(convert_to(p_password, 'utf8')), 'hex');
+    final_hash := extensions.crypt(p_password, extensions.gen_salt('bf', 10));
   end if;
 
   insert into public.board_comments (post_id, user_id, author, pw_hash, content)
@@ -306,7 +331,10 @@ begin
       or (
         user_id is null
         and pw_hash <> ''
-        and pw_hash = encode(sha256(convert_to(coalesce(p_password, ''), 'utf8')), 'hex')
+        and (
+          (pw_hash like '$2%' and pw_hash = extensions.crypt(coalesce(p_password, ''), pw_hash))
+          or pw_hash = encode(sha256(convert_to(coalesce(p_password, ''), 'utf8')), 'hex')
+        )
       )
     );
   get diagnostics deleted_count = row_count;

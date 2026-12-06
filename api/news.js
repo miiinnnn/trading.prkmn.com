@@ -51,10 +51,10 @@ module.exports = async function handler(req, res) {
       updatedAt: new Date().toISOString(),
       events,
     });
-  } catch (err) {
+  } catch (_) {
     return res.status(502).json({
       ok: false,
-      error: err instanceof Error ? err.message : "뉴스 데이터를 불러오지 못했습니다.",
+      error: "뉴스 데이터를 불러오지 못했습니다.",
       events: [],
     });
   }

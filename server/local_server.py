@@ -212,13 +212,14 @@ def create_app() -> web.Application:
                         for b in new_bars:
                             by_ts[b["t"]] = b
                         merged = [by_ts[k] for k in sorted(by_ts.keys())]
-                        if len(merged) > 5000:
-                            merged = merged[-5000:]
+                        if len(merged) > 7500:
+                            merged = merged[-7500:]
                         mem["bars"] = merged
                         mem["first_bar_ts"] = merged[0]["t"]
                         mem["last_bar_ts"] = merged[-1]["t"]
                 except Exception as exc:
-                    return web.json_response({"ok": False, "error": str(exc)}, status=500)
+                    print(f"[poll error] {exc}", file=sys.stderr)
+                    return web.json_response({"ok": False, "error": "실시간 데이터 조회 중 오류가 발생했습니다."}, status=500)
 
             out_bars = [b for b in mem["bars"] if b["t"] > since_ts]
             return web.json_response({"ok": True, "bars": out_bars, "avail_end": mem["avail_end"]})
@@ -233,7 +234,8 @@ def create_app() -> web.Application:
             news_cache["payload"] = payload
             return web.json_response(payload)
         except Exception as exc:
-            return web.json_response({"ok": False, "error": str(exc), "events": []}, status=502)
+            print(f"[news error] {exc}", file=sys.stderr)
+            return web.json_response({"ok": False, "error": "뉴스 데이터를 불러오지 못했습니다.", "events": []}, status=502)
 
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/poll", handle_poll)

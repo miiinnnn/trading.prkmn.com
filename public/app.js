@@ -1771,16 +1771,26 @@
       const data = await res.json();
       if (!data.ok || !Array.isArray(data.bars) || data.bars.length === 0) return;
 
-      // Smoothly extend 1h 20 EMA from previous EMA value
-      const alpha1m = 2 / (20 * 60 + 1);
-      let prevEma =
+      // Extend 1h 20 EMA anchored accurately by UTC hour bucket (alpha = 2 / 21)
+      const alpha1h = 2 / 21;
+      let curHourBucket = Math.floor(lastBar.time / 3600) * 3600;
+      let prevHourEma =
         state.adjEmas.length > 0
           ? state.adjEmas[state.adjEmas.length - 1].value
           : lastBar.close;
+      let lastCloseInHour = lastBar.close;
 
       let appended = false;
       for (const b of data.bars) {
         if (b.t <= state.adjCandles[state.adjCandles.length - 1].time) continue;
+        const barHour = Math.floor(b.t / 3600) * 3600;
+        if (barHour > curHourBucket) {
+          prevHourEma = alpha1h * lastCloseInHour + (1 - alpha1h) * prevHourEma;
+          curHourBucket = barHour;
+        }
+        lastCloseInHour = b.c;
+        const liveEma = Math.round((alpha1h * b.c + (1 - alpha1h) * prevHourEma) * 100) / 100;
+
         const candle = {
           time: b.t,
           open: b.o,
@@ -1789,8 +1799,7 @@
           close: b.c,
           volume: b.v,
         };
-        prevEma = Math.round((alpha1m * b.c + (1 - alpha1m) * prevEma) * 100) / 100;
-        const emaPt = { time: b.t, value: prevEma };
+        const emaPt = { time: b.t, value: liveEma };
 
         state.adjCandles.push(candle);
         state.adjEmas.push(emaPt);
@@ -3518,7 +3527,15 @@
       elBdContent.classList.toggle("hidden", !(post.content && post.content.trim()));
     }
     if (elBdImages) {
-      const imgs = Array.isArray(post.images) ? post.images.filter((u) => typeof u === "string" && u.startsWith("https://")) : [];
+      const allowedPrefix =
+        window.PRKMN_CONFIG && window.PRKMN_CONFIG.supabaseUrl
+          ? `${window.PRKMN_CONFIG.supabaseUrl}/storage/v1/object/public/board-images/`
+          : "";
+      const imgs = Array.isArray(post.images)
+        ? post.images.filter(
+            (u) => typeof u === "string" && allowedPrefix && u.startsWith(allowedPrefix)
+          )
+        : [];
       if (imgs.length > 0) {
         elBdImages.innerHTML = imgs
           .map((u) => `<img src="${escapeHtml(u)}" alt="첨부 이미지" loading="lazy" />`)

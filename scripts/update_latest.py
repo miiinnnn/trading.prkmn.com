@@ -155,7 +155,8 @@ def update_from_databento() -> dict:
 
     # Query Databento for the exact latest available historical timestamp
     ds_range = client.metadata.get_dataset_range(dataset="GLBX.MDP3")
-    avail_end = pd.Timestamp(ds_range["end"], tz="UTC") if pd.Timestamp(ds_range["end"]).tzinfo is None else pd.Timestamp(ds_range["end"]).tz_convert("UTC")
+    raw_end = ds_range.get("schema", {}).get("ohlcv-1m", {}).get("end") or ds_range["end"]
+    avail_end = pd.Timestamp(raw_end, tz="UTC") if pd.Timestamp(raw_end).tzinfo is None else pd.Timestamp(raw_end).tz_convert("UTC")
     end_ts = avail_end.floor("min")
 
     if start_ts >= end_ts:
