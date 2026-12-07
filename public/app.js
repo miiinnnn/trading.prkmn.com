@@ -48,7 +48,7 @@
   const state = {
     symbol: "NQ",
     tz: "Asia/Seoul",
-    timeframe: "1m",
+    timeframe: "15m",
     manifest: null,
     loadedStartChunk: -1,
     loadedEndChunk: -1,
