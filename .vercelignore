@@ -1,10 +1,11 @@
 .env
 .env.*
 *.zip
-data/
-scripts/
-server/
-supabase/
+/data/raw/
+/data/processed/
+/scripts/
+/server/
+/supabase/
 __pycache__/
 *.py[cod]
 .venv/
