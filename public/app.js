@@ -38,8 +38,15 @@
 
   const INTRADAY_TFS = new Set(["1m", "5m", "15m"]);
   const DATE_ONLY_TFS = new Set(["1d", "1w", "1M"]);
+  const VALID_SYMBOLS = new Set(["NQ", "ES"]);
+
+  const symbolStore = {
+    NQ: null,
+    ES: null,
+  };
 
   const state = {
+    symbol: "NQ",
     tz: "Asia/Seoul",
     timeframe: "1m",
     manifest: null,
@@ -988,14 +995,19 @@
     elLoading.classList.toggle("hidden", !flag);
   }
 
-  async function fetchChunk(chunkIdx) {
-    const info = state.manifest.chunks[chunkIdx];
-    const isTail = chunkIdx >= state.manifest.chunks.length - 2;
+  function getSymDir(sym = state.symbol) {
+    return (sym || "NQ").toLowerCase();
+  }
+
+  async function fetchChunk(chunkIdx, sym = state.symbol, manifest = state.manifest) {
+    const symDir = getSymDir(sym);
+    const info = manifest.chunks[chunkIdx];
+    const isTail = chunkIdx >= manifest.chunks.length - 2;
     const url = isTail
-      ? `/data/${info.file}?v=${state.manifest.end_time}`
-      : `/data/${info.file}?v=${info.start}_${info.end}`;
+      ? `/data/${symDir}/${info.file}?v=${manifest.end_time}`
+      : `/data/${symDir}/${info.file}?v=${info.start}_${info.end}`;
     const res = await fetch(url, isTail ? { cache: "no-store" } : undefined);
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${info.file}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${symDir}/${info.file}`);
     const buf = await res.arrayBuffer();
     return decodeChunk(buf);
   }
@@ -1039,10 +1051,11 @@
     return { candles, emas };
   }
 
-  async function fetchHtfBin(filename) {
-    const ver = state.manifest ? state.manifest.end_time : Date.now();
-    const res = await fetch(`/data/${filename}?v=${ver}`, { cache: "no-store" });
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${filename}`);
+  async function fetchHtfBin(filename, sym = state.symbol, manifest = state.manifest) {
+    const symDir = getSymDir(sym);
+    const ver = manifest ? manifest.end_time : Date.now();
+    const res = await fetch(`/data/${symDir}/${filename}?v=${ver}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status} for ${symDir}/${filename}`);
     return decodeChunk(await res.arrayBuffer());
   }
 
@@ -1169,6 +1182,51 @@
     syncOverlayVisibilityForTf();
   }
 
+  function frameCurrentTimeframe() {
+    if (!state.candles || state.candles.length === 0) return;
+    const tf = state.timeframe;
+    if (tf === "1m") {
+      focusLastCompletedSession();
+    } else {
+      const n = state.candles.length;
+      const spanMap = { "5m": 200, "15m": 160, "1h": 150, "4h": 140, "1d": 130, "1w": 120, "1M": n };
+      const span = Math.min(n, spanMap[tf] || 150);
+      chart.priceScale("right").applyOptions({
+        autoScale: true,
+        scaleMargins: { top: 0.16, bottom: 0.16 },
+      });
+      chart.timeScale().setVisibleLogicalRange({
+        from: Math.max(-2, n - span),
+        to: n + Math.max(4, Math.round(span * 0.08)),
+      });
+    }
+  }
+
+  async function ensureTfDataLoaded(reqSym = state.symbol) {
+    const tf = state.timeframe;
+    const reqManifest = state.manifest;
+    if (!reqManifest) return;
+    if ((tf === "5m" && state.adjCandles.length < 15000) || (tf === "15m" && state.adjCandles.length < 35000)) {
+      const minBars = tf === "15m" ? 35000 : 15000;
+      while (state.loadedStartChunk > 0 && state.adjCandles.length < minBars) {
+        const targetChunk = state.loadedStartChunk - 1;
+        const { candles, emas } = await fetchChunk(targetChunk, reqSym, reqManifest);
+        if (state.symbol !== reqSym) return;
+        state.loadedStartChunk = targetChunk;
+        state.adjCandles = candles.concat(state.adjCandles);
+        state.adjEmas = emas.concat(state.adjEmas);
+      }
+    } else if ((tf === "1h" || tf === "4h") && !state.htf1h) {
+      const htf = await fetchHtfBin("htf_1h.bin", reqSym, reqManifest);
+      if (state.symbol !== reqSym) return;
+      state.htf1h = htf;
+    } else if ((tf === "1d" || tf === "1w" || tf === "1M") && !state.htf1d) {
+      const htf = await fetchHtfBin("htf_1d.bin", reqSym, reqManifest);
+      if (state.symbol !== reqSym) return;
+      state.htf1d = htf;
+    }
+  }
+
   async function switchTimeframe(tf, frameView = true) {
     if (!tf || state.timeframe === tf) return;
     state.timeframe = tf;
@@ -1180,22 +1238,11 @@
       });
     }
 
+    const reqSym = state.symbol;
     setLoading(true);
     try {
-      if ((tf === "5m" && state.adjCandles.length < 15000) || (tf === "15m" && state.adjCandles.length < 35000)) {
-        const minBars = tf === "15m" ? 35000 : 15000;
-        while (state.loadedStartChunk > 0 && state.adjCandles.length < minBars) {
-          const targetChunk = state.loadedStartChunk - 1;
-          const { candles, emas } = await fetchChunk(targetChunk);
-          state.loadedStartChunk = targetChunk;
-          state.adjCandles = candles.concat(state.adjCandles);
-          state.adjEmas = emas.concat(state.adjEmas);
-        }
-      } else if ((tf === "1h" || tf === "4h") && !state.htf1h) {
-        state.htf1h = await fetchHtfBin("htf_1h.bin");
-      } else if ((tf === "1d" || tf === "1w" || tf === "1M") && !state.htf1d) {
-        state.htf1d = await fetchHtfBin("htf_1d.bin");
-      }
+      await ensureTfDataLoaded(reqSym);
+      if (state.symbol !== reqSym) return;
 
       chart.applyOptions({
         timeScale: { timeVisible: !DATE_ONLY_TFS.has(tf) },
@@ -1203,26 +1250,12 @@
       renderAllSeries();
 
       if (frameView && state.candles.length > 0) {
-        if (tf === "1m") {
-          focusLastCompletedSession();
-        } else {
-          const n = state.candles.length;
-          const spanMap = { "5m": 200, "15m": 160, "1h": 150, "4h": 140, "1d": 130, "1w": 120, "1M": n };
-          const span = Math.min(n, spanMap[tf] || 150);
-          chart.priceScale("right").applyOptions({
-            autoScale: true,
-            scaleMargins: { top: 0.16, bottom: 0.16 },
-          });
-          chart.timeScale().setVisibleLogicalRange({
-            from: Math.max(-2, n - span),
-            to: n + Math.max(4, Math.round(span * 0.08)),
-          });
-        }
+        frameCurrentTimeframe();
       }
     } catch (err) {
       console.error(`Failed to switch timeframe to ${tf}:`, err);
     } finally {
-      setLoading(false);
+      if (state.symbol === reqSym) setLoading(false);
     }
   }
 
@@ -1245,56 +1278,166 @@
     });
   }
 
-  async function loadInitial() {
-    if (state.loading) return;
+  async function loadInitial(frameView = true) {
+    const reqSym = state.symbol;
+    const symDir = getSymDir(reqSym);
     setLoading(true);
     try {
-      const res = await fetch(`/data/manifest.json?t=${Date.now()}`, { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status} for manifest.json`);
-      state.manifest = await res.json();
+      const res = await fetch(`/data/${symDir}/manifest.json?t=${Date.now()}`, { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${symDir}/manifest.json`);
+      const manifest = await res.json();
+      if (state.symbol !== reqSym) return;
 
-      const lastChunk = state.manifest.chunks.length - 1;
+      const lastChunk = manifest.chunks.length - 1;
       if (lastChunk < 0) return;
 
+      const minBars = state.timeframe === "15m" ? 35000 : state.timeframe === "5m" ? 15000 : 5000;
       let idx = lastChunk;
       let allCandles = [];
       let allEmas = [];
-      while (idx >= 0 && allCandles.length < 5000) {
-        const { candles, emas } = await fetchChunk(idx);
+      while (idx >= 0 && allCandles.length < minBars) {
+        const { candles, emas } = await fetchChunk(idx, reqSym, manifest);
+        if (state.symbol !== reqSym) return;
         allCandles = candles.concat(allCandles);
         allEmas = emas.concat(allEmas);
         idx -= 1;
       }
 
+      state.manifest = manifest;
       state.loadedStartChunk = idx + 1;
       state.loadedEndChunk = lastChunk;
       state.adjCandles = allCandles;
       state.adjEmas = allEmas;
+      state.htf1h = null;
+      state.htf1d = null;
+
+      await ensureTfDataLoaded(reqSym);
+      if (state.symbol !== reqSym) return;
 
       // Merge latest tail bars before first render so chart doesn't jump after 2.5s
       await pollLatestBars(true);
+      if (state.symbol !== reqSym) return;
 
+      chart.applyOptions({
+        timeScale: { timeVisible: !DATE_ONLY_TFS.has(state.timeframe) },
+      });
       renderAllSeries();
-      focusLastCompletedSession();
+      if (frameView) frameCurrentTimeframe();
       updateLastDateLabel();
 
       if (!autoPollTimer && !autoPollDisabled) {
         autoPollTimer = setInterval(() => pollLatestBars(false), 60_000);
       }
     } catch (err) {
-      console.error("Failed to load initial chart data:", err);
+      console.error(`Failed to load initial chart data (${reqSym}):`, err);
     } finally {
-      setLoading(false);
+      if (state.symbol === reqSym) setLoading(false);
+    }
+  }
+
+  function syncSymbolButtons(sym) {
+    const symGroup = document.getElementById("symbol-group");
+    if (!symGroup) return;
+    symGroup.querySelectorAll(".sym-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.symbol === sym);
+    });
+  }
+
+  async function switchSymbol(nextSym, frameView = true) {
+    const sym = (nextSym || "").toUpperCase();
+    if (!VALID_SYMBOLS.has(sym) || state.symbol === sym) return;
+
+    const prevSym = state.symbol;
+    if (
+      state.manifest &&
+      (!state.manifest.symbol || state.manifest.symbol === prevSym) &&
+      state.adjCandles.length > 0
+    ) {
+      symbolStore[prevSym] = {
+        manifest: state.manifest,
+        loadedStartChunk: state.loadedStartChunk,
+        loadedEndChunk: state.loadedEndChunk,
+        adjCandles: state.adjCandles,
+        adjEmas: state.adjEmas,
+        htf1h: state.htf1h,
+        htf1d: state.htf1d,
+        strokes: drawState.strokes,
+        emojis: drawState.emojis,
+        drawHistory: drawState.history,
+      };
+    }
+
+    // Clear active single-symbol trade overlay / draft picking before swapping symbol scale
+    tradeOverlay.setTrade(null);
+    stopTradePicking();
+    if (elTradeForm && !elTradeForm.classList.contains("hidden")) {
+      tradeState.editingId = null;
+      if (elBtnSaveTrade) elBtnSaveTrade.textContent = "저장";
+      elTradeForm.classList.add("hidden");
+    }
+    tradeState.selectedIdx = -1;
+    if (elTradesList) {
+      elTradesList.querySelectorAll(".trade-row").forEach((r) => r.classList.remove("selected"));
+    }
+
+    state.symbol = sym;
+    syncSymbolButtons(sym);
+
+    const cached = symbolStore[sym];
+    if (cached) {
+      state.manifest = cached.manifest;
+      state.loadedStartChunk = cached.loadedStartChunk;
+      state.loadedEndChunk = cached.loadedEndChunk;
+      state.adjCandles = cached.adjCandles;
+      state.adjEmas = cached.adjEmas;
+      state.htf1h = cached.htf1h;
+      state.htf1d = cached.htf1d;
+      drawState.strokes = cached.strokes || [];
+      drawState.emojis = cached.emojis || [];
+      drawState.history = cached.drawHistory || [];
+      drawingOverlay.setDrawings(drawState.strokes, drawState.emojis);
+
+      setLoading(true);
+      try {
+        await ensureTfDataLoaded(sym);
+        if (state.symbol !== sym) return;
+        chart.applyOptions({
+          timeScale: { timeVisible: !DATE_ONLY_TFS.has(state.timeframe) },
+        });
+        renderAllSeries();
+        if (frameView) frameCurrentTimeframe();
+        updateLastDateLabel();
+      } finally {
+        if (state.symbol === sym) setLoading(false);
+      }
+      pollLatestBars(false);
+    } else {
+      state.manifest = null;
+      state.loadedStartChunk = -1;
+      state.loadedEndChunk = -1;
+      state.adjCandles = [];
+      state.adjEmas = [];
+      state.htf1h = null;
+      state.htf1d = null;
+      drawState.strokes = [];
+      drawState.emojis = [];
+      drawState.history = [];
+      drawingOverlay.setDrawings(drawState.strokes, drawState.emojis);
+
+      await loadInitial(frameView);
     }
   }
 
   async function loadMoreLeft() {
-    if (state.loading || state.loadedStartChunk <= 0) return;
+    if (state.loading || state.loadedStartChunk <= 0 || !state.manifest) return;
+    const reqSym = state.symbol;
+    const reqManifest = state.manifest;
     setLoading(true);
     try {
       const logicalRange = chart.timeScale().getVisibleLogicalRange();
       const targetChunk = state.loadedStartChunk - 1;
-      const { candles, emas } = await fetchChunk(targetChunk);
+      const { candles, emas } = await fetchChunk(targetChunk, reqSym, reqManifest);
+      if (state.symbol !== reqSym) return;
       state.loadedStartChunk = targetChunk;
 
       if (candles.length === 0) return;
@@ -1315,7 +1458,7 @@
     } catch (err) {
       console.error("Failed to load older chunk:", err);
     } finally {
-      setLoading(false);
+      if (state.symbol === reqSym) setLoading(false);
     }
   }
 
@@ -1327,11 +1470,14 @@
     ) {
       return;
     }
+    const reqSym = state.symbol;
+    const reqManifest = state.manifest;
     setLoading(true);
     try {
       const logicalRange = chart.timeScale().getVisibleLogicalRange();
       const targetChunk = state.loadedEndChunk + 1;
-      const { candles, emas } = await fetchChunk(targetChunk);
+      const { candles, emas } = await fetchChunk(targetChunk, reqSym, reqManifest);
+      if (state.symbol !== reqSym) return;
       state.loadedEndChunk = targetChunk;
 
       if (candles.length === 0) return;
@@ -1347,14 +1493,16 @@
     } catch (err) {
       console.error("Failed to load newer chunk:", err);
     } finally {
-      setLoading(false);
+      if (state.symbol === reqSym) setLoading(false);
     }
   }
 
   // Jump to any historical trading day (loads only needed 1-2 chunks, frames 1 or 2 days)
   async function jumpToTradingDay(dateStr, chunkHint, showNextDay = true) {
     if (!state.manifest) return;
-    const totalChunks = state.manifest.chunks.length;
+    const reqSym = state.symbol;
+    const reqManifest = state.manifest;
+    const totalChunks = reqManifest.chunks.length;
     const c0 = Math.max(0, Math.min(totalChunks - 1, chunkHint));
     const c1 = Math.min(totalChunks - 1, c0 + 1);
 
@@ -1365,7 +1513,8 @@
         let allCandles = [];
         let allEmas = [];
         for (let ci = c0; ci <= c1; ci++) {
-          const { candles, emas } = await fetchChunk(ci);
+          const { candles, emas } = await fetchChunk(ci, reqSym, reqManifest);
+          if (state.symbol !== reqSym) return;
           allCandles = allCandles.concat(candles);
           allEmas = allEmas.concat(emas);
         }
@@ -1375,7 +1524,7 @@
         state.adjEmas = allEmas;
         renderAllSeries();
       } finally {
-        setLoading(false);
+        if (state.symbol === reqSym) setLoading(false);
       }
     }
 
@@ -1424,7 +1573,16 @@
     });
   }
 
-  // Bottom bar toggles: EMA, SVP, Session, B-ADJ
+  // Top bar symbol switcher (NQ / ES, default NQ) & Bottom bar toggles
+  const elSymbolGroup = document.getElementById("symbol-group");
+  if (elSymbolGroup) {
+    elSymbolGroup.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-symbol]");
+      if (!btn) return;
+      switchSymbol(btn.dataset.symbol, true);
+    });
+  }
+
   const elTfGroup = document.getElementById("tf-group");
   if (elTfGroup) {
     elTfGroup.addEventListener("click", (e) => {
@@ -1736,11 +1894,11 @@
   function updateLastDateLabel() {
     if (!elOptLastDate) return;
     if (state.adjCandles.length > 0) {
-      elOptLastDate.textContent = formatCrosshairTime(
+      elOptLastDate.textContent = `${state.symbol} · ${formatCrosshairTime(
         state.adjCandles[state.adjCandles.length - 1].time
-      );
+      )}`;
     } else if (state.manifest && state.manifest.end_time) {
-      elOptLastDate.textContent = formatCrosshairTime(state.manifest.end_time);
+      elOptLastDate.textContent = `${state.symbol} · ${formatCrosshairTime(state.manifest.end_time)}`;
     }
   }
 
@@ -1757,10 +1915,14 @@
     if (state.loadedEndChunk < state.manifest.chunks.length - 1) return;
     if (state.adjCandles.length === 0) return;
 
+    const reqSym = state.symbol;
     pollingNow = true;
     try {
       const lastBar = state.adjCandles[state.adjCandles.length - 1];
-      const res = await fetch(`/api/poll?since=${lastBar.time}`, { cache: "no-store" });
+      const res = await fetch(
+        `/api/poll?symbol=${encodeURIComponent(reqSym)}&since=${lastBar.time}`,
+        { cache: "no-store" }
+      );
       if (res.status === 404 || res.status === 405) {
         // Static-only host without /api/poll: stop polling silently
         autoPollDisabled = true;
@@ -1769,6 +1931,7 @@
       }
       if (!res.ok) return;
       const data = await res.json();
+      if (state.symbol !== reqSym) return;
       if (!data.ok || !Array.isArray(data.bars) || data.bars.length === 0) return;
 
       // Extend 1h 20 EMA anchored accurately by UTC hour bucket (alpha = 2 / 21)
@@ -2073,12 +2236,13 @@
     }
 
     if (
+      INTRADAY_TFS.has(state.timeframe) &&
       state.manifest &&
       state.loadedEndChunk < state.manifest.chunks.length - 1
     ) {
-      await loadInitial();
+      await loadInitial(true);
     } else {
-      focusLastCompletedSession();
+      frameCurrentTimeframe();
     }
   }
 
@@ -2153,7 +2317,9 @@
     if (!Number.isFinite(targetSec)) return false;
 
     if (INTRADAY_TFS.has(state.timeframe)) {
-      const chunks = state.manifest.chunks;
+      const reqSym = state.symbol;
+      const reqManifest = state.manifest;
+      const chunks = reqManifest.chunks;
       let targetChunk = chunks.length - 1;
       for (let i = 0; i < chunks.length; i++) {
         if (targetSec <= chunks[i].end) {
@@ -2170,7 +2336,8 @@
           let allCandles = [];
           let allEmas = [];
           for (let ci = c0; ci <= c1; ci++) {
-            const { candles, emas } = await fetchChunk(ci);
+            const { candles, emas } = await fetchChunk(ci, reqSym, reqManifest);
+            if (state.symbol !== reqSym) return false;
             allCandles = allCandles.concat(candles);
             allEmas = allEmas.concat(emas);
           }
@@ -2180,7 +2347,7 @@
           state.adjEmas = allEmas;
           renderAllSeries();
         } finally {
-          setLoading(false);
+          if (state.symbol === reqSym) setLoading(false);
         }
       }
     }
@@ -2286,11 +2453,30 @@
       .replace(/"/g, "&quot;");
   }
 
+  function normalizeTradeRow(row) {
+    if (!row || typeof row !== "object") return row;
+    const rawTags = Array.isArray(row.tags) ? row.tags : [];
+    let sym = typeof row.symbol === "string" ? row.symbol.toUpperCase() : null;
+    const cleanTags = [];
+    for (const t of rawTags) {
+      if (typeof t === "string" && t.startsWith("__sym:")) {
+        const parsed = t.slice(6).toUpperCase();
+        if (VALID_SYMBOLS.has(parsed)) sym = parsed;
+      } else {
+        cleanTags.push(t);
+      }
+    }
+    if (!sym || !VALID_SYMBOLS.has(sym)) {
+      sym = (row.entry_price ?? 0) >= 11000 ? "NQ" : "ES";
+    }
+    return { ...row, symbol: sym, tags: cleanTags };
+  }
+
   function loadTradesFromStorage() {
     try {
       const raw = localStorage.getItem(TRADES_STORAGE_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
-      tradeState.items = Array.isArray(parsed) ? parsed : [];
+      tradeState.items = Array.isArray(parsed) ? parsed.map(normalizeTradeRow) : [];
     } catch (_) {
       tradeState.items = [];
     }
@@ -2303,10 +2489,10 @@
   }
 
   function findChunkForTs(ts) {
-    if (!state.manifest || !state.manifest.chunks) return 0;
+    if (!state.manifest || !state.manifest.chunks || state.manifest.chunks.length === 0) return 0;
     const chunks = state.manifest.chunks;
     for (let i = 0; i < chunks.length; i++) {
-      if (ts >= chunks[i].start && ts <= chunks[i].end) return i;
+      if (ts <= chunks[i].end) return i;
     }
     return chunks.length - 1;
   }
@@ -2722,6 +2908,7 @@
 
       const p = formatDateParts(tr.entry_ts);
       const dtStr = `${p.year.slice(2)}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+      const trSym = tr.symbol || ((tr.entry_price ?? 0) >= 11000 ? "NQ" : "ES");
       const sideLabel = tr.side === "short" ? "Short" : "Long";
       const sideCls = tr.side === "short" ? "res-neg" : "res-pos";
       const sessLabel = TRADE_SESS_LABELS[tr.session] || "—";
@@ -2739,7 +2926,7 @@
 
       row.innerHTML = `
         <span class="mono">${dtStr}</span>
-        <span class="${sideCls}">${sideLabel}</span>
+        <span class="${sideCls}"><span class="trade-sym-tag">${escapeHtml(trSym)}</span>${sideLabel}</span>
         <span class="res-sub">${sessLabel}</span>
         <span class="mono res-sub">${durStr}</span>
         <span class="trade-tag-cell" title="${escapeHtml(tagsStr)}">${escapeHtml(tagsStr) || "—"}</span>
@@ -2776,11 +2963,16 @@
   }
 
   async function selectTradeForReview(idx) {
-    if (idx < 0 || idx >= tradeState.filtered.length || !state.manifest) return;
+    if (idx < 0 || idx >= tradeState.filtered.length) return;
+    const tr = tradeState.filtered[idx];
+    const trSym = tr.symbol || ((tr.entry_price ?? 0) >= 11000 ? "NQ" : "ES");
+    if (state.symbol !== trSym) {
+      await switchSymbol(trSym, false);
+    }
+    if (!state.manifest) return;
     if (state.timeframe !== "1m") {
       await switchTimeframe("1m", false);
     }
-    const tr = tradeState.filtered[idx];
     tradeState.selectedIdx = idx;
 
     if (elTradesList) {
@@ -2793,9 +2985,13 @@
       if (selectedEl) selectedEl.scrollIntoView({ block: "nearest" });
     }
 
-    const totalChunks = state.manifest.chunks.length;
-    const c0 = Math.max(0, Math.min(tr.chunk_entry ?? totalChunks - 1, tr.chunk_exit ?? totalChunks - 1));
-    const c1 = Math.min(totalChunks - 1, Math.max(tr.chunk_entry ?? totalChunks - 1, tr.chunk_exit ?? totalChunks - 1));
+    const reqSym = state.symbol;
+    const reqManifest = state.manifest;
+    const totalChunks = reqManifest.chunks.length;
+    const rawC0 = findChunkForTs(tr.entry_ts);
+    const rawC1 = findChunkForTs(tr.exit_ts || tr.entry_ts);
+    const c0 = Math.max(0, Math.min(rawC0, rawC1));
+    const c1 = Math.min(totalChunks - 1, Math.max(rawC0, rawC1));
 
     const alreadyLoaded = c0 >= state.loadedStartChunk && c1 <= state.loadedEndChunk;
     if (!alreadyLoaded) {
@@ -2804,7 +3000,8 @@
         let allCandles = [];
         let allEmas = [];
         for (let ci = c0; ci <= c1; ci++) {
-          const { candles, emas } = await fetchChunk(ci);
+          const { candles, emas } = await fetchChunk(ci, reqSym, reqManifest);
+          if (state.symbol !== reqSym) return;
           allCandles = allCandles.concat(candles);
           allEmas = allEmas.concat(emas);
         }
@@ -2814,7 +3011,7 @@
         state.adjEmas = allEmas;
         renderAllSeries();
       } finally {
-        setLoading(false);
+        if (state.symbol === reqSym) setLoading(false);
       }
     }
 
@@ -2966,6 +3163,10 @@
   }
 
   function toDbTradeRow(record, userId) {
+    const sym = VALID_SYMBOLS.has(record.symbol) ? record.symbol : state.symbol || "NQ";
+    const cleanTags = (Array.isArray(record.tags) ? record.tags : []).filter(
+      (t) => typeof t === "string" && !t.startsWith("__sym:")
+    );
     return {
       id: record.id,
       user_id: userId,
@@ -2981,7 +3182,7 @@
       duration_min: record.duration_min || 1,
       session: record.session || "other",
       ema_pos: record.ema_pos || null,
-      tags: Array.isArray(record.tags) ? record.tags : [],
+      tags: [...cleanTags, `__sym:${sym}`],
       memo: record.memo || "",
       chunk_entry: record.chunk_entry ?? null,
       chunk_exit: record.chunk_exit ?? null,
@@ -3016,7 +3217,7 @@
         }
       }
 
-      tradeState.items = Array.isArray(data) ? data : [];
+      tradeState.items = Array.isArray(data) ? data.map(normalizeTradeRow) : [];
       tradeState.selectedIdx = -1;
       renderTradesList();
     } catch (err) {
@@ -3051,6 +3252,7 @@
       const existing = isEditing ? tradeState.items.find((t) => t.id === tradeState.editingId) : null;
       const record = {
         id: isEditing ? tradeState.editingId : `tr_${Date.now()}`,
+        symbol: state.symbol,
         side: d.side,
         entry_ts: d.entry_ts,
         entry_price: d.entry_price,
@@ -3205,13 +3407,14 @@
       try {
         const parsed = JSON.parse(await file.text());
         if (Array.isArray(parsed)) {
+          const normalized = parsed.map(normalizeTradeRow);
           if (supabaseClient && currentUser) {
-            const rows = parsed.map((tr) => toDbTradeRow(tr, currentUser.id));
+            const rows = normalized.map((tr) => toDbTradeRow(tr, currentUser.id));
             const { error } = await supabaseClient.from("trades").upsert(rows, { onConflict: "id" });
             if (error) console.error("Failed to import trades to Supabase:", error);
             await syncTradesFromCloud();
           } else {
-            tradeState.items = parsed;
+            tradeState.items = normalized;
             saveTradesToStorage();
             tradeState.selectedIdx = -1;
             renderTradesList();

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>trading with PRKMN</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-  <link rel="stylesheet" href="/styles.css?v=70" />
+  <link rel="stylesheet" href="/styles.css?v=72" />
   <script src="https://unpkg.com/lightweight-charts@4.2.1/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
@@ -22,6 +22,11 @@
         </svg>
         <span class="brand-prefix">trading with</span>
         <span class="brand-word">PRKMN</span>
+      </div>
+      <span class="top-divider"></span>
+      <div id="symbol-group" class="symbol-group" role="group" aria-label="종목 선택">
+        <button class="sym-btn active" type="button" data-symbol="NQ" title="E-mini Nasdaq-100 Futures">NQ</button>
+        <button class="sym-btn" type="button" data-symbol="ES" title="E-mini S&amp;P 500 Futures">ES</button>
       </div>
       <div class="top-spacer"></div>
       <div class="clock-group">
@@ -449,6 +454,6 @@
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.min.js"></script>
   <script src="/config.js?v=2"></script>
-  <script src="/app.js?v=89"></script>
+  <script src="/app.js?v=92"></script>
 </body>
 </html>

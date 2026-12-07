@@ -1,16 +1,19 @@
 """
-Incremental Databento ES 1m Continuous Futures Updater.
+Incremental Databento Multi-Symbol (NQ & ES) 1m Continuous Futures Updater.
 
 Reads DATABENTO_API_KEY from environment or local `.env` file, fetches only
-new `ES.FUT` ohlcv-1m bars after the last timestamp in
-`data/processed/es_1m_continuous.parquet`, appends them with monotonic
-volume-based rollover & additive B-ADJ continuity, and regenerates:
-  - public/data/chunk_*.bin + manifest.json  (via export_static_chunks.py)
-  - public/data/htf_1h.bin, htf_1d.bin       (via export_htf.py)
+new `<SYM>.FUT` ohlcv-1m bars after the last timestamp in
+`data/processed/<sym>_1m_continuous.parquet` (rebuilding from static chunks on CI
+if parquet is absent), appends them with monotonic volume-based rollover &
+additive B-ADJ continuity, and regenerates:
+  - public/data/<sym>/chunk_*.bin + manifest.json  (via export_static_chunks.py)
+  - public/data/<sym>/htf_1h.bin, htf_1d.bin       (via export_htf.py)
 """
 
 from __future__ import annotations
 
+import argparse
+import gc
 import json
 import os
 import subprocess
@@ -23,12 +26,12 @@ import pandas as pd
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
-PARQUET_PATH = ROOT_DIR / "data" / "processed" / "es_1m_continuous.parquet"
-ROLLOVER_PATH = ROOT_DIR / "data" / "processed" / "es_1m_rollovers.json"
+PROCESSED_DIR = ROOT_DIR / "data" / "processed"
+PUBLIC_DATA_DIR = ROOT_DIR / "public" / "data"
 ENV_PATH = ROOT_DIR / ".env"
 
 MONTH_MAP = {"H": 3, "M": 6, "U": 9, "Z": 12}
-OUTRIGHT_PATTERN = r"^ES[HMUZ]\d+$"
+SUPPORTED_SYMBOLS = ("NQ", "ES")
 
 
 def load_api_key() -> str:
@@ -49,9 +52,10 @@ def load_api_key() -> str:
     )
 
 
-def canonicalize_symbols(symbols: pd.Series, ts_et: pd.DatetimeIndex) -> pd.Series:
-    month_code = symbols.str[2]
-    year_num = symbols.str[3:].astype(np.int32).to_numpy()
+def canonicalize_symbols(symbols: pd.Series, ts_et: pd.DatetimeIndex, root_sym: str) -> pd.Series:
+    plen = len(root_sym)
+    month_code = symbols.str[plen]
+    year_num = symbols.str[plen + 1 :].astype(np.int32).to_numpy()
     obs_year = ts_et.year.to_numpy(dtype=np.int32)
     obs_month = ts_et.month.to_numpy(dtype=np.int32)
     diff = (year_num - (obs_year % 10)) % 10
@@ -64,32 +68,49 @@ def canonicalize_symbols(symbols: pd.Series, ts_et: pd.DatetimeIndex) -> pd.Seri
             np.where((diff == 9) & (obs_month <= 2), obs_year - 1, obs_year + diff),
         ),
     )
-    return "ES" + month_code + pd.Series(exp_year, index=symbols.index).astype(str)
+    return root_sym + month_code + pd.Series(exp_year, index=symbols.index).astype(str)
 
 
-def contract_sort_key(symbol: str) -> tuple[int, int]:
-    month_code = symbol[2]
-    year_val = int(symbol[3:])
-    if year_val < 10:
-        year = 2020 + year_val
-    elif year_val < 100:
-        year = 2000 + year_val
-    else:
-        year = year_val
-    return (year, MONTH_MAP[month_code])
+def make_contract_sort_key(root_sym: str):
+    plen = len(root_sym)
+
+    def _key(symbol: str) -> tuple[int, int]:
+        month_code = symbol[plen]
+        year_val = int(symbol[plen + 1 :])
+        if year_val < 10:
+            year = 2020 + year_val
+        elif year_val < 100:
+            year = 2000 + year_val
+        else:
+            year = year_val
+        return (year, MONTH_MAP[month_code])
+
+    return _key
 
 
-def rebuild_parquet_from_chunks() -> pd.DataFrame:
-    """Reconstruct base continuous parquet from static public/data/chunk_*.bin + manifest.json (for CI runners)."""
-    from export_static_chunks import RECORD_DTYPE
+def rebuild_parquet_from_chunks(root_sym: str) -> pd.DataFrame:
+    """Reconstruct base continuous parquet from static public/data/<sym>/chunk_*.bin + manifest.json (for CI runners)."""
+    record_dtype = np.dtype(
+        [
+            ("time", "<u4"),
+            ("open", "<i4"),
+            ("high", "<i4"),
+            ("low", "<i4"),
+            ("close", "<i4"),
+            ("volume", "<u4"),
+            ("ema", "<i4"),
+        ]
+    )
 
-    data_dir = ROOT_DIR / "public" / "data"
+    sym_low = root_sym.lower()
+    parquet_path = PROCESSED_DIR / f"{sym_low}_1m_continuous.parquet"
+    data_dir = PUBLIC_DATA_DIR / sym_low
     manifest_path = data_dir / "manifest.json"
     if not manifest_path.exists():
-        raise FileNotFoundError(f"Neither {PARQUET_PATH} nor {manifest_path} found.")
+        raise FileNotFoundError(f"Neither {parquet_path} nor {manifest_path} found for {root_sym}.")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    parts = [np.fromfile(data_dir / c["file"], dtype=RECORD_DTYPE) for c in manifest["chunks"]]
+    parts = [np.fromfile(data_dir / c["file"], dtype=record_dtype) for c in manifest["chunks"]]
     rec = np.concatenate(parts)
     times = rec["time"].astype(np.int64)
     scale = float(manifest.get("scale", 100))
@@ -100,7 +121,6 @@ def rebuild_parquet_from_chunks() -> pd.DataFrame:
     closes = rec["close"].astype(np.float64) / scale
     vols = rec["volume"].astype(np.int64)
 
-    # Reconstruct adj_offset array from manifest adj_segments
     segs = manifest.get("adj_segments", [])
     offsets = np.zeros(len(times), dtype=np.float64)
     if segs:
@@ -111,10 +131,9 @@ def rebuild_parquet_from_chunks() -> pd.DataFrame:
 
     last_sym = str(manifest.get("last_symbol") or "").strip()
     if not last_sym:
-        # Infer active quarterly ES contract from latest timestamp (H=Mar, M=Jun, U=Sep, Z=Dec)
         last_dt = pd.to_datetime(int(times[-1]), unit="s", utc=True)
         q_code = {1: "H", 2: "H", 3: "H", 4: "M", 5: "M", 6: "M", 7: "U", 8: "U", 9: "U", 10: "Z", 11: "Z", 12: "Z"}[last_dt.month]
-        last_sym = f"ES{q_code}{last_dt.year}"
+        last_sym = f"{root_sym}{q_code}{last_dt.year}"
 
     idx_utc = pd.to_datetime(times, unit="s", utc=True)
     idx_utc.name = "ts_event"
@@ -135,67 +154,65 @@ def rebuild_parquet_from_chunks() -> pd.DataFrame:
         },
         index=idx_utc,
     )
-    PARQUET_PATH.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(PARQUET_PATH, compression="zstd", index=True)
-    print(f"Rebuilt base parquet from {len(parts)} static chunks: {len(df):,} bars (last_sym={last_sym})")
+    parquet_path.parent.mkdir(parents=True, exist_ok=True)
+    df.to_parquet(parquet_path, compression="zstd", index=True)
+    print(f"[{root_sym}] Rebuilt base parquet from {len(parts)} static chunks: {len(df):,} bars (last_sym={last_sym})")
     return df
 
 
-def update_from_databento() -> dict:
-    api_key = load_api_key()
-    if PARQUET_PATH.exists():
-        existing = pd.read_parquet(PARQUET_PATH)
+def update_single_symbol(client: db.Historical, end_ts: pd.Timestamp, root_sym: str) -> dict:
+    root_sym = root_sym.upper()
+    sym_low = root_sym.lower()
+    parquet_path = PROCESSED_DIR / f"{sym_low}_1m_continuous.parquet"
+    outright_pattern = rf"^{root_sym}[HMUZ]\d+$"
+    sort_key = make_contract_sort_key(root_sym)
+
+    if parquet_path.exists():
+        existing = pd.read_parquet(parquet_path)
     else:
-        existing = rebuild_parquet_from_chunks()
+        existing = rebuild_parquet_from_chunks(root_sym)
+
     existing.index = pd.to_datetime(existing.index, utc=True)
     last_ts = existing.index[-1]
     last_sym = str(existing["symbol"].iloc[-1])
     start_ts = last_ts + pd.Timedelta(minutes=1)
-    client = db.Historical(api_key)
-
-    # Query Databento for the exact latest available historical timestamp
-    ds_range = client.metadata.get_dataset_range(dataset="GLBX.MDP3")
-    raw_end = ds_range.get("schema", {}).get("ohlcv-1m", {}).get("end") or ds_range["end"]
-    avail_end = pd.Timestamp(raw_end, tz="UTC") if pd.Timestamp(raw_end).tzinfo is None else pd.Timestamp(raw_end).tz_convert("UTC")
-    end_ts = avail_end.floor("min")
 
     if start_ts >= end_ts:
-        return {"added_bars": 0, "last_utc": last_ts.isoformat(), "message": "이미 최신 상태입니다."}
+        return {"symbol": root_sym, "added_bars": 0, "last_utc": last_ts.isoformat(), "message": "이미 최신 상태입니다."}
 
-    print(f"Fetching GLBX.MDP3 ES.FUT ohlcv-1m: {start_ts.isoformat()} -> {end_ts.isoformat()} ...")
+    print(f"[{root_sym}] Fetching GLBX.MDP3 {root_sym}.FUT ohlcv-1m: {start_ts.isoformat()} -> {end_ts.isoformat()} ...")
     try:
         store = client.timeseries.get_range(
             dataset="GLBX.MDP3",
             schema="ohlcv-1m",
-            symbols=["ES.FUT"],
+            symbols=[f"{root_sym}.FUT"],
             stype_in="parent",
             start=start_ts.isoformat(),
             end=end_ts.isoformat(),
         )
     except Exception as exc:
-        raise RuntimeError(f"Databento API 요청 실패: {exc}") from exc
+        raise RuntimeError(f"[{root_sym}] Databento API 요청 실패: {exc}") from exc
 
     new_df = store.to_df()
     if new_df.empty:
-        return {"added_bars": 0, "last_utc": last_ts.isoformat(), "message": "추가할 새 데이터가 없습니다."}
+        return {"symbol": root_sym, "added_bars": 0, "last_utc": last_ts.isoformat(), "message": "추가할 새 데이터가 없습니다."}
 
-    outright_mask = new_df["symbol"].str.match(OUTRIGHT_PATTERN)
+    outright_mask = new_df["symbol"].str.match(outright_pattern)
     new_df = new_df.loc[outright_mask, ["open", "high", "low", "close", "volume", "symbol"]].copy()
     new_df.index = pd.to_datetime(new_df.index, utc=True)
-    new_df["symbol"] = canonicalize_symbols(new_df["symbol"], new_df.index.tz_convert("America/New_York"))
+    new_df["symbol"] = canonicalize_symbols(new_df["symbol"], new_df.index.tz_convert("America/New_York"), root_sym)
     new_df.index.name = "ts_event"
     new_df = new_df.sort_index()
     new_df = new_df[new_df.index > last_ts]
 
     if new_df.empty:
-        return {"added_bars": 0, "last_utc": last_ts.isoformat(), "message": "추가할 새 1분봉이 없습니다."}
+        return {"symbol": root_sym, "added_bars": 0, "last_utc": last_ts.isoformat(), "message": "추가할 새 1분봉이 없습니다."}
 
-    # Determine active front-month per CME trading day (monotonic forward-only from last_sym)
     ts_et = new_df.index.tz_convert("America/New_York")
     new_df["trade_date"] = (ts_et + pd.Timedelta(hours=6)).date
 
     daily_vol = new_df.groupby(["trade_date", "symbol"])["volume"].sum().unstack(fill_value=0)
-    all_syms = sorted(set(daily_vol.columns) | {last_sym}, key=contract_sort_key)
+    all_syms = sorted(set(daily_vol.columns) | {last_sym}, key=sort_key)
     for s in all_syms:
         if s not in daily_vol.columns:
             daily_vol[s] = 0
@@ -210,7 +227,6 @@ def update_from_databento() -> dict:
         candidates = row.iloc[cur_idx:]
         best_sym = str(candidates.idxmax())
         if best_sym != cur_sym and row[best_sym] > row[cur_sym]:
-            # Compute spread at last common timestamp before rollover
             pre = new_df[new_df["trade_date"] < dt]
             old_s = pre.loc[pre["symbol"] == cur_sym, "close"]
             new_s = pre.loc[pre["symbol"] == best_sym, "close"]
@@ -230,9 +246,8 @@ def update_from_databento() -> dict:
     cont_new = new_df.loc[new_df["symbol"] == new_df["active_symbol"]].copy()
 
     if cont_new.empty:
-        return {"added_bars": 0, "last_utc": last_ts.isoformat(), "message": "추가할 주력월물 봉이 없습니다."}
+        return {"symbol": root_sym, "added_bars": 0, "last_utc": last_ts.isoformat(), "message": "추가할 주력월물 봉이 없습니다."}
 
-    # If new rollovers occurred, shift all prior bars (existing + earlier new contracts) upward by cumulative spread
     total_new_spread = sum(r["spread"] for r in new_rolls)
     if total_new_spread != 0.0:
         for col in ("open", "high", "low", "close", "adj_offset"):
@@ -267,24 +282,52 @@ def update_from_databento() -> dict:
 
     merged = pd.concat([existing, append_df])
     merged = merged[~merged.index.duplicated(keep="last")].sort_index()
-    merged.to_parquet(PARQUET_PATH, compression="zstd", index=True)
-    print(f"Appended {len(append_df):,} new 1m bars -> total {len(merged):,} bars (end: {merged.index[-1]})")
+    merged.to_parquet(parquet_path, compression="zstd", index=True)
+    total_bars = int(len(merged))
+    end_iso = merged.index[-1].isoformat()
+    added_cnt = int(len(append_df))
+    print(f"[{root_sym}] Appended {added_cnt:,} new 1m bars -> total {total_bars:,} bars (end: {end_iso})")
 
-    # Regenerate static 1m chunks and HTF binary files
-    subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "export_static_chunks.py")], check=True)
-    subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "export_htf.py")], check=True)
+    del existing, merged, new_df, cont_new, append_df
+    gc.collect()
+
+    subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "export_static_chunks.py"), "--symbol", root_sym], check=True)
+    subprocess.run([sys.executable, str(ROOT_DIR / "scripts" / "export_htf.py"), "--symbol", root_sym], check=True)
 
     return {
-        "added_bars": int(len(append_df)),
-        "total_bars": int(len(merged)),
-        "last_utc": merged.index[-1].isoformat(),
+        "symbol": root_sym,
+        "added_bars": added_cnt,
+        "total_bars": total_bars,
+        "last_utc": end_iso,
         "new_rollovers": new_rolls,
-        "message": f"{len(append_df):,}개 1분봉 업데이트 완료",
+        "message": f"{root_sym} {added_cnt:,}개 1분봉 업데이트 완료",
     }
 
 
+def update_from_databento(target_symbol: str = "ALL") -> dict:
+    api_key = load_api_key()
+    client = db.Historical(api_key)
+
+    ds_range = client.metadata.get_dataset_range(dataset="GLBX.MDP3")
+    raw_end = ds_range.get("schema", {}).get("ohlcv-1m", {}).get("end") or ds_range["end"]
+    avail_end = pd.Timestamp(raw_end, tz="UTC") if pd.Timestamp(raw_end).tzinfo is None else pd.Timestamp(raw_end).tz_convert("UTC")
+    end_ts = avail_end.floor("min")
+
+    t_up = target_symbol.upper()
+    syms = SUPPORTED_SYMBOLS if t_up == "ALL" else (t_up,)
+    results = {}
+    for sym in syms:
+        results[sym] = update_single_symbol(client, end_ts, sym)
+        gc.collect()
+    return results
+
+
 def main() -> None:
-    result = update_from_databento()
+    parser = argparse.ArgumentParser(description="Incremental Databento NQ & ES 1m updater.")
+    parser.add_argument("--symbol", default="ALL", help="NQ, ES, or ALL")
+    args = parser.parse_args()
+
+    result = update_from_databento(args.symbol)
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
 

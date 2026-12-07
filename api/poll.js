@@ -1,6 +1,6 @@
 /**
- * Vercel Serverless Function: GET /api/poll?since=<unix_sec>
- * Cost-minimized 1-minute ES continuous tail poller using Databento Historical HTTP API.
+ * Vercel Serverless Function: GET /api/poll?symbol=NQ|ES&since=<unix_sec>
+ * Cost-minimized 1-minute NQ & ES continuous tail poller using Databento Historical HTTP API.
  *
  * Requires Vercel Environment Variable:
  *   DATABENTO_API_KEY
@@ -8,18 +8,19 @@
  * Cost safeguards:
  *  - Free metadata.get_dataset_range check before any paid timeseries call
  *  - Skips CME closed hours (Fri 17:00 ET -> Sun 18:00 ET, daily 17:00-18:00 ET)
- *  - Single continuous symbol (ES.v.0) -> ~0.0000365 USD per 1m bar call
- *  - In-memory warm-instance tail buffer + 60s Vercel Edge CDN cache (s-maxage=60)
+ *  - Single continuous symbol (NQ.v.0 / ES.v.0) -> ~0.0000365 USD per 1m bar call
+ *  - Isolated per-symbol in-memory warm-instance tail buffers + 60s Vercel Edge CDN cache
  */
 
 const DATASET = "GLBX.MDP3";
 const BASE_URL = "https://hist.databento.com/v0";
 const MIN_POLL_INTERVAL_MS = 55_000;
+const ALLOWED_SYMBOLS = new Set(["NQ", "ES"]);
 
-let lastPollMs = 0;
-let lastAvailEndSec = 0;
-let tailStartSec = 0;
-let tailBars = []; // [{ t, o, h, l, c, v }]
+const STATE = {
+  NQ: { lastPollMs: 0, lastAvailEndSec: 0, tailStartSec: 0, tailBars: [] },
+  ES: { lastPollMs: 0, lastAvailEndSec: 0, tailStartSec: 0, tailBars: [] },
+};
 
 function getAuthHeader(apiKey) {
   return "Basic " + Buffer.from(`${apiKey}:`).toString("base64");
@@ -47,7 +48,6 @@ function isCmeClosedNow() {
 function parsePrice(raw) {
   const n = Number(raw);
   if (!Number.isFinite(n)) return 0;
-  // Databento JSON prices are fixed-point int64 scaled by 1e9 (unless already float)
   const val = Math.abs(n) > 1e8 ? n / 1e9 : n;
   return Math.round(val * 100) / 100;
 }
@@ -58,25 +58,39 @@ function parseTsSec(raw) {
   return Math.floor(Number(s));
 }
 
-function mergeTailBars(newBars) {
+function haveBufferedSinceCheck(buf, since) {
+  return (
+    buf.tailStartSec > 0 &&
+    since >= buf.tailStartSec - 60 &&
+    buf.tailBars.length > 0 &&
+    buf.tailBars[buf.tailBars.length - 1].t >= buf.lastAvailEndSec - 60
+  );
+}
+
+function mergeTailBars(buf, newBars) {
   if (newBars.length === 0) return;
   const byTs = new Map();
-  for (const b of tailBars) byTs.set(b.t, b);
+  for (const b of buf.tailBars) byTs.set(b.t, b);
   for (const b of newBars) byTs.set(b.t, b);
-  tailBars = [...byTs.values()].sort((a, b) => a.t - b.t);
-  if (tailBars.length > 7500) {
-    tailBars = tailBars.slice(tailBars.length - 7500);
-    tailStartSec = tailBars[0].t;
+  buf.tailBars = [...byTs.values()].sort((a, b) => a.t - b.t);
+  if (buf.tailBars.length > 7500) {
+    buf.tailBars = buf.tailBars.slice(buf.tailBars.length - 7500);
+    buf.tailStartSec = buf.tailBars[0].t;
   }
 }
 
 module.exports = async function handler(req, res) {
   res.setHeader("Cache-Control", "s-maxage=60, stale-while-revalidate=30");
 
+  const rawSym = String((req.query && req.query.symbol) || "NQ").toUpperCase();
+  const sym = ALLOWED_SYMBOLS.has(rawSym) ? rawSym : "NQ";
+  const buf = STATE[sym];
+
   const apiKey = (process.env.DATABENTO_API_KEY || "").trim();
   if (!apiKey) {
     return res.status(200).json({
       ok: false,
+      symbol: sym,
       error: "DATABENTO_API_KEY not configured on Vercel",
       bars: [],
     });
@@ -84,24 +98,31 @@ module.exports = async function handler(req, res) {
 
   const since = parseInt(req.query && req.query.since ? req.query.since : "0", 10);
   if (!Number.isFinite(since) || since <= 0) {
-    return res.status(200).json({ ok: true, bars: [] });
-  }
-
-  if (isCmeClosedNow()) {
-    return res.status(200).json({
-      ok: true,
-      skipped: "cme_closed",
-      bars: tailBars.filter((b) => b.t > since),
-    });
+    return res.status(200).json({ ok: true, symbol: sym, bars: [] });
   }
 
   const nowMs = Date.now();
-  const haveBufferedSince = tailStartSec > 0 && since >= tailStartSec - 60;
-  if (nowMs - lastPollMs < MIN_POLL_INTERVAL_MS && haveBufferedSince) {
+  if (
+    isCmeClosedNow() &&
+    buf.lastAvailEndSec > 0 &&
+    (since >= buf.lastAvailEndSec - 60 || haveBufferedSinceCheck(buf, since)) &&
+    nowMs - buf.lastPollMs < 15 * 60_000
+  ) {
     return res.status(200).json({
       ok: true,
+      symbol: sym,
+      skipped: "cme_closed",
+      bars: buf.tailBars.filter((b) => b.t > since),
+    });
+  }
+
+  const haveBufferedSince = buf.tailStartSec > 0 && since >= buf.tailStartSec - 60;
+  if (nowMs - buf.lastPollMs < MIN_POLL_INTERVAL_MS && haveBufferedSince) {
+    return res.status(200).json({
+      ok: true,
+      symbol: sym,
       cached: true,
-      bars: tailBars.filter((b) => b.t > since),
+      bars: buf.tailBars.filter((b) => b.t > since),
     });
   }
 
@@ -115,8 +136,9 @@ module.exports = async function handler(req, res) {
     if (!rangeRes.ok) {
       return res.status(200).json({
         ok: false,
+        symbol: sym,
         error: `Databento range HTTP ${rangeRes.status}`,
-        bars: tailBars.filter((b) => b.t > since),
+        bars: buf.tailBars.filter((b) => b.t > since),
       });
     }
     const rangeJson = await rangeRes.json();
@@ -126,20 +148,23 @@ module.exports = async function handler(req, res) {
         rangeJson.schema["ohlcv-1m"].end) ||
       rangeJson.end;
     const availEndSec = Math.floor(Date.parse(availEndIso) / 1000);
-    lastPollMs = nowMs;
+    buf.lastPollMs = nowMs;
+    if (Number.isFinite(availEndSec) && availEndSec > 0) {
+      buf.lastAvailEndSec = availEndSec;
+    }
 
     if (!Number.isFinite(availEndSec) || availEndSec <= since) {
       return res.status(200).json({
         ok: true,
+        symbol: sym,
         upToDate: true,
-        bars: tailBars.filter((b) => b.t > since),
+        bars: buf.tailBars.filter((b) => b.t > since),
       });
     }
 
-    // Determine minimal start time to fetch
     let fetchStartSec;
-    if (tailBars.length > 0 && since >= tailStartSec - 60) {
-      fetchStartSec = Math.max(since + 60, tailBars[tailBars.length - 1].t + 60);
+    if (buf.tailBars.length > 0 && since >= buf.tailStartSec - 60) {
+      fetchStartSec = Math.max(since + 60, buf.tailBars[buf.tailBars.length - 1].t + 60);
     } else {
       // Cap catch-up window to 5 days (120h) to bridge weekends/holidays safely
       fetchStartSec = Math.max(since + 60, availEndSec - 120 * 3600);
@@ -148,15 +173,16 @@ module.exports = async function handler(req, res) {
     if (fetchStartSec >= availEndSec) {
       return res.status(200).json({
         ok: true,
+        symbol: sym,
         cached: true,
-        bars: tailBars.filter((b) => b.t > since),
+        bars: buf.tailBars.filter((b) => b.t > since),
       });
     }
 
-    // 2. Fetch continuous ES.v.0 1m bars in NDJSON
+    // 2. Fetch continuous <SYM>.v.0 1m bars in NDJSON
     const body = new URLSearchParams({
       dataset: DATASET,
-      symbols: "ES.v.0",
+      symbols: `${sym}.v.0`,
       stype_in: "continuous",
       schema: "ohlcv-1m",
       encoding: "json",
@@ -176,8 +202,9 @@ module.exports = async function handler(req, res) {
     if (!dataRes.ok) {
       return res.status(200).json({
         ok: false,
+        symbol: sym,
         error: `Databento timeseries HTTP ${dataRes.status}`,
-        bars: tailBars.filter((b) => b.t > since),
+        bars: buf.tailBars.filter((b) => b.t > since),
       });
     }
 
@@ -206,23 +233,25 @@ module.exports = async function handler(req, res) {
       });
     }
 
-    if (tailStartSec === 0 || fetchStartSec < tailStartSec) {
-      tailStartSec = fetchStartSec;
+    if (buf.tailStartSec === 0 || fetchStartSec < buf.tailStartSec) {
+      buf.tailStartSec = fetchStartSec;
     }
-    lastAvailEndSec = availEndSec;
-    mergeTailBars(fresh);
+    buf.lastAvailEndSec = availEndSec;
+    mergeTailBars(buf, fresh);
 
     return res.status(200).json({
       ok: true,
+      symbol: sym,
       fetched: fresh.length,
       availEnd: availEndIso,
-      bars: tailBars.filter((b) => b.t > since),
+      bars: buf.tailBars.filter((b) => b.t > since),
     });
   } catch (_) {
     return res.status(200).json({
       ok: false,
+      symbol: sym,
       error: "데이터 조회 중 일시적인 오류가 발생했습니다.",
-      bars: tailBars.filter((b) => b.t > since),
+      bars: buf.tailBars.filter((b) => b.t > since),
     });
   }
 };

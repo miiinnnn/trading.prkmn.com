@@ -2,6 +2,11 @@
   "framework": null,
   "buildCommand": "",
   "outputDirectory": "public",
+  "functions": {
+    "api/*.js": {
+      "excludeFiles": "public/**"
+    }
+  },
   "headers": [
     {
       "source": "/(.*)",
@@ -34,7 +39,7 @@
       ]
     },
     {
-      "source": "/data/manifest\\.json",
+      "source": "/data/(.*)manifest\\.json",
       "headers": [
         {
           "key": "Cache-Control",

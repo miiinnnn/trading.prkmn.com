@@ -1,15 +1,14 @@
 """
-Cost-Minimized Local Static Server + 1-Minute Auto-Poll (`GET /api/poll`).
+Cost-Minimized Local Static Server + Multi-Symbol 1-Minute Auto-Poll (`GET /api/poll?symbol=NQ|ES`).
 
 Cost-minimization optimizations:
-  1. Single continuous front-month symbol `ES.v.0` (stype_in="continuous") instead of
-     parent `ES.FUT` (avoids paying for 60+ spread & back-month contracts).
-  2. In-memory cumulative tail buffer (`tail_bars`): browser reloads or multiple tabs
-     never re-fetch already downloaded bars from Databento.
+  1. Single continuous front-month symbol `NQ.v.0` / `ES.v.0` (stype_in="continuous")
+     instead of parent `.FUT` (avoids paying for 60+ spread & back-month contracts).
+  2. Isolated per-symbol in-memory cumulative tail buffers (`mem_by_sym["NQ"|"ES"]`).
   3. Free `metadata.get_dataset_range()` pre-check: skips paid `timeseries.get_range()`
      completely when no new bar has been published yet.
   4. CME market-closed skip (Fri 17:00 ET -> Sun 18:00 ET & daily 17:00-18:00 ET break).
-  5. 55s server-side rate limiter so concurrent tabs share a single upstream poll.
+  5. 55s per-symbol server-side rate limiter so concurrent tabs share a single upstream poll.
 """
 
 from __future__ import annotations
@@ -35,8 +34,9 @@ from scripts.update_latest import load_api_key
 
 
 PUBLIC_DIR = ROOT_DIR / "public"
-POLL_MIN_INTERVAL = 55.0  # seconds between upstream Databento checks
-NEWS_CACHE_TTL = 300.0    # 5 minutes
+POLL_MIN_INTERVAL = 55.0
+NEWS_CACHE_TTL = 300.0
+ALLOWED_SYMBOLS = {"NQ", "ES"}
 NEWS_FEEDS = [
     "https://nfs.faireconomy.media/ff_calendar_thisweek.json",
     "https://nfs.faireconomy.media/ff_calendar_nextweek.json",
@@ -55,22 +55,21 @@ def _is_cme_closed(utc_ts: pd.Timestamp) -> bool:
     et = utc_ts.tz_convert("America/New_York")
     wd = et.weekday()  # Mon=0 .. Sun=6
     h = et.hour
-    if wd == 5:  # Saturday all day
+    if wd == 5:
         return True
-    if wd == 4 and h >= 17:  # Friday >= 17:00 ET
+    if wd == 4 and h >= 17:
         return True
-    if wd == 6 and h < 18:  # Sunday < 18:00 ET
+    if wd == 6 and h < 18:
         return True
-    if h == 17:  # Daily maintenance 17:00-18:00 ET
+    if h == 17:
         return True
     return False
 
 
-def _fetch_delta_sync(api_key: str, after_ts: int) -> tuple[list[dict], int]:
-    """Fetch only strictly new 1m bars after `after_ts` using single symbol ES.v.0."""
+def _fetch_delta_sync(api_key: str, sym: str, after_ts: int) -> tuple[list[dict], int]:
+    """Fetch only strictly new 1m bars after `after_ts` using single symbol <SYM>.v.0."""
     client = db.Historical(api_key)
 
-    # Free metadata call: find exact latest published timestamp
     ds_range = client.metadata.get_dataset_range(dataset="GLBX.MDP3")
     raw_end = ds_range.get("schema", {}).get("ohlcv-1m", {}).get("end") or ds_range["end"]
     avail_end = pd.Timestamp(raw_end)
@@ -82,11 +81,9 @@ def _fetch_delta_sync(api_key: str, after_ts: int) -> tuple[list[dict], int]:
     if start_ts >= end_ts:
         return [], end_epoch
 
-    # Skip paid call if the entire requested window is inside CME closed hours
     if (end_ts - start_ts) <= pd.Timedelta(minutes=10) and _is_cme_closed(end_ts):
         return [], end_epoch
 
-    # Safety cap: at most 5 days per poll
     max_start = end_ts - pd.Timedelta(days=5)
     if start_ts < max_start:
         start_ts = max_start
@@ -94,7 +91,7 @@ def _fetch_delta_sync(api_key: str, after_ts: int) -> tuple[list[dict], int]:
     store = client.timeseries.get_range(
         dataset="GLBX.MDP3",
         schema="ohlcv-1m",
-        symbols=["ES.v.0"],
+        symbols=[f"{sym}.v.0"],
         stype_in="continuous",
         start=start_ts.isoformat(),
         end=end_ts.isoformat(),
@@ -172,30 +169,35 @@ def _fetch_news_sync() -> dict:
     }
 
 
-def create_app() -> web.Application:
-    app = web.Application(middlewares=[no_cache_middleware])
-    poll_lock = asyncio.Lock()
-    news_cache = {"ts": 0.0, "payload": None}
-
-    # Cumulative in-memory buffer so reloads/multiple tabs never re-pay for fetched bars
-    mem = {
-        "bars": [],         # sorted list of dicts {t,o,h,l,c,v}
-        "first_bar_ts": 0,  # lowest bar timestamp stored in mem["bars"]
-        "last_bar_ts": 0,   # highest bar timestamp stored in mem["bars"]
-        "last_check": 0.0,  # monotonic time of last upstream check
+def _new_mem_bucket() -> dict:
+    return {
+        "bars": [],
+        "first_bar_ts": 0,
+        "last_bar_ts": 0,
+        "last_check": 0.0,
         "avail_end": 0,
     }
+
+
+def create_app() -> web.Application:
+    app = web.Application(middlewares=[no_cache_middleware])
+    locks = {s: asyncio.Lock() for s in ALLOWED_SYMBOLS}
+    mem_by_sym = {s: _new_mem_bucket() for s in ALLOWED_SYMBOLS}
+    news_cache = {"ts": 0.0, "payload": None}
 
     async def handle_index(_request: web.Request) -> web.FileResponse:
         return web.FileResponse(PUBLIC_DIR / "index.html")
 
     async def handle_poll(request: web.Request) -> web.Response:
+        raw_sym = request.rel_url.query.get("symbol", "NQ").upper()
+        sym = raw_sym if raw_sym in ALLOWED_SYMBOLS else "NQ"
         since_str = request.rel_url.query.get("since", "")
         if not since_str.isdigit():
-            return web.json_response({"ok": False, "error": "Invalid `since`"}, status=400)
+            return web.json_response({"ok": False, "symbol": sym, "error": "Invalid `since`"}, status=400)
         since_ts = int(since_str)
 
-        async with poll_lock:
+        mem = mem_by_sym[sym]
+        async with locks[sym]:
             now = time.monotonic()
             need_backfill = mem["first_bar_ts"] > 0 and since_ts < (mem["first_bar_ts"] - 60)
             need_upstream = need_backfill or (now - mem["last_check"]) >= POLL_MIN_INTERVAL
@@ -204,7 +206,7 @@ def create_app() -> web.Application:
                 fetch_after = since_ts if (need_backfill or mem["last_bar_ts"] == 0) else max(since_ts, mem["last_bar_ts"])
                 try:
                     api_key = load_api_key()
-                    new_bars, avail_end = await asyncio.to_thread(_fetch_delta_sync, api_key, fetch_after)
+                    new_bars, avail_end = await asyncio.to_thread(_fetch_delta_sync, api_key, sym, fetch_after)
                     mem["last_check"] = time.monotonic()
                     mem["avail_end"] = avail_end
                     if new_bars:
@@ -218,11 +220,14 @@ def create_app() -> web.Application:
                         mem["first_bar_ts"] = merged[0]["t"]
                         mem["last_bar_ts"] = merged[-1]["t"]
                 except Exception as exc:
-                    print(f"[poll error] {exc}", file=sys.stderr)
-                    return web.json_response({"ok": False, "error": "실시간 데이터 조회 중 오류가 발생했습니다."}, status=500)
+                    print(f"[poll error:{sym}] {exc}", file=sys.stderr)
+                    return web.json_response(
+                        {"ok": False, "symbol": sym, "error": "실시간 데이터 조회 중 오류가 발생했습니다."},
+                        status=500,
+                    )
 
             out_bars = [b for b in mem["bars"] if b["t"] > since_ts]
-            return web.json_response({"ok": True, "bars": out_bars, "avail_end": mem["avail_end"]})
+            return web.json_response({"ok": True, "symbol": sym, "bars": out_bars, "avail_end": mem["avail_end"]})
 
     async def handle_news(_request: web.Request) -> web.Response:
         now = time.monotonic()
@@ -245,13 +250,13 @@ def create_app() -> web.Application:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Cost-minimized local server with 1m auto-poll")
+    parser = argparse.ArgumentParser(description="Cost-minimized local server with multi-symbol 1m auto-poll")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
 
     app = create_app()
-    print(f"Serving public/ + cost-minimized /api/poll at http://{args.host}:{args.port}")
+    print(f"Serving public/ + cost-minimized /api/poll (NQ & ES) at http://{args.host}:{args.port}")
     web.run_app(app, host=args.host, port=args.port, print=None)
 
 

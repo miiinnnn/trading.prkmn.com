@@ -84,6 +84,60 @@ body {
   line-height: 1;
 }
 
+.symbol-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+.sym-btn {
+  height: 22px;
+  min-width: 34px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--text-off);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+
+.sym-btn:hover {
+  color: var(--text-mid);
+}
+
+.sym-btn.active {
+  background: var(--row-selected);
+  color: #eef3f0;
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+
+.trade-sym-tag {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 4px;
+  border-radius: 2px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-mid);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  vertical-align: 1px;
+}
+
 .top-spacer {
   flex: 1;
 }
